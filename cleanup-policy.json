@@ -1,0 +1,14 @@
+[
+  {
+    "name": "keep-recent-images",
+    "action": {
+      "type": "Keep"
+    },
+    "mostRecentVersions": {
+      "packageNamePrefixes": [
+        "incident-bridge"
+      ],
+      "keepCount": 3
+    }
+  }
+]

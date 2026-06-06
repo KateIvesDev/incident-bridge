@@ -1,0 +1,119 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --color-brand-primary: oklch(65% 0.2 250);
+    --color-brand-secondary: oklch(60% 0.25 285);
+    
+    --bg-mesh-1: oklch(15% 0.05 250);
+    --bg-mesh-2: oklch(12% 0.04 280);
+    --bg-mesh-3: oklch(10% 0.03 310);
+    --bg-mesh-4: oklch(8% 0.02 220);
+    
+    scrollbar-color: rgba(255, 255, 255, 0.1) rgba(0, 0, 0, 0.2);
+    scrollbar-width: thin;
+  }
+}
+
+/* Moving Mesh Gradient Background - Hardware Accelerated GPU Rotation */
+.background-mesh {
+  position: fixed;
+  top: -50%;
+  left: -50%;
+  right: -50%;
+  bottom: -50%;
+  z-index: -10;
+  background-color: var(--bg-mesh-4);
+  background-image: 
+    radial-gradient(circle at 30% 30%, var(--bg-mesh-1) 0%, transparent 60%),
+    radial-gradient(circle at 70% 20%, var(--bg-mesh-2) 0%, transparent 60%),
+    radial-gradient(circle at 80% 80%, var(--bg-mesh-3) 0%, transparent 60%),
+    radial-gradient(circle at 20% 80%, var(--bg-mesh-1) 0%, transparent 60%);
+  opacity: 0.85;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  animation: mesh-movement 60s linear infinite;
+}
+
+@keyframes mesh-movement {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(360deg);
+  }
+}
+
+/* Glassmorphism Panels */
+.glass-panel {
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 
+    0 4px 30px rgba(0, 0, 0, 0.4),
+    inset 0 1px 1px rgba(255, 255, 255, 0.03);
+}
+
+.glass-panel-glow {
+  background: rgba(15, 23, 42, 0.6);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(139, 92, 246, 0.15);
+  box-shadow: 
+    0 10px 40px rgba(0, 0, 0, 0.5),
+    0 0 30px rgba(139, 92, 246, 0.05),
+    inset 0 1px 1px rgba(255, 255, 255, 0.05);
+}
+
+/* Custom terminal glowing text */
+.terminal-glow {
+  text-shadow: 0 0 5px rgba(16, 185, 129, 0.4);
+}
+
+.terminal-glow-blue {
+  text-shadow: 0 0 5px rgba(59, 130, 246, 0.4);
+}
+
+/* Fade slide up animations */
+.fade-in-up {
+  animation: fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Blink Cursor Animation */
+.cursor-blink::after {
+  content: '▋';
+  animation: blink 1s step-start infinite;
+}
+
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+/* Scrollbar behaviors */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}

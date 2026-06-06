@@ -1,0 +1,48 @@
+{
+  "auth-service-v2": {
+    "description": "Authentication and API key validation for merchant API access",
+    "customer_keywords": [
+      "api 401",
+      "unauthorized",
+      "invalid api key",
+      "api authentication failed",
+      "webhook signature error",
+      "dashboard login"
+    ],
+    "business_impact": "Prevents merchants from authenticating API requests or accessing the reporting dashboard. High severity."
+  },
+  "transaction-svc": {
+    "description": "Core engine that authorizes and captures credit card transactions",
+    "customer_keywords": [
+      "checkout success rate dropping",
+      "transaction timeouts",
+      "authorization failed",
+      "high decline rate",
+      "api 500 errors",
+      "webhook delays",
+      "losing money"
+    ],
+    "business_impact": "Directly impacts merchant revenue and checkout conversions. Causes immediate financial loss. Critical severity."
+  },
+  "settlement-batch-job": {
+    "description": "Nightly batch job that computes payouts and initiates transfers to merchant bank accounts",
+    "customer_keywords": [
+      "missing payout",
+      "settlement delayed",
+      "where are my funds",
+      "deposit didn't arrive",
+      "reconciliation mismatch"
+    ],
+    "business_impact": "Delays cash flow to merchants. High support volume but does not block live checkouts. High severity."
+  },
+  "dispute-api": {
+    "description": "API for managing chargebacks and retrieving dispute evidence",
+    "customer_keywords": [
+      "cannot upload evidence",
+      "chargeback api failing",
+      "dispute timeout"
+    ],
+    "business_impact": "Impacts risk teams but does not affect transaction processing. Medium severity."
+  }
+}
+

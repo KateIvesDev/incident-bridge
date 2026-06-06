@@ -1,0 +1,61 @@
+# 🤖 Coding Guidelines & System Directives for AI Agents
+
+You are a software engineering agent maintaining **Incident Bridge**. This file outlines strict operational rules and architectural guardrails that you MUST follow at all times. 
+
+---
+
+## ⚠️ CRITICAL COMPILATION RULES
+
+### 1. Backend Module Resolving (ESM Context)
+* The Node.js Express backend is configured as an **ES Module** (`"type": "module"` in `package.json`).
+* **Rule**: All backend imports of local `.ts` or `.js` files **MUST** have an explicit `.js` trailing extension.
+  * **Correct**: `import { executeDqlQuery } from '../mcp/dynatrace.js';`
+  * **Incorrect**: `import { executeDqlQuery } from '../mcp/dynatrace';`
+* Do not apply `.js` extensions to third-party node package imports (e.g., `import express from 'express';` is correct).
+
+### 2. Frontend Module Resolving (Vite Bundler Context)
+* The frontend React app is bundled by Vite under TypeScript.
+* **Rule**: All frontend imports of local files **MUST OMIT** trailing extensions.
+  * **Correct**: `import App from './App';`
+  * **Incorrect**: `import App from './App.tsx';`
+
+---
+
+## 🤖 COGNITIVE MODEL & AGENT RULES
+
+When writing or modifying AI agent processes (such as `src/agents/triage.ts` or `src/agents/drafting.ts`):
+1. **Google Gen AI SDK**: Use `@google/genai` (the official SDK) with standard import syntax:
+   ```typescript
+   import { GoogleGenAI, Type, Schema } from '@google/genai';
+   ```
+2. **Mandatory Structured Output**: Always enforce deterministic JSON responses using schema definitions. Never parse raw text using regex if the output can be modeled as JSON:
+   * Configure model calls with `responseMimeType: "application/json"`.
+   * Bind a valid, strictly typed `responseSchema`.
+3. **Low Latency vs. Reasoning Allocation**:
+   * **`gemini-2.5-flash`**: Assign strictly to rapid background triage checks, logs parsing, or console events generation.
+   * **`gemini-2.5-pro`**: Assign strictly to complex, multi-channel communication drafting, analytical reasoning, and Slack Block Kit layout generation.
+
+---
+
+## 🎨 FRONTEND STYLING & DESIGN SYSTEM
+
+* **Vanilla CSS**: We use sleek, modern Vanilla CSS variables inside **`src/frontend/src/index.css`** for styling.
+* Do not inject random utility classes or install ad-hoc UI frameworks unless explicitly requested.
+* **Aesthetics**: Ensure glassmorphism, harmonious HSL/OKLCH color variables, and high-premium aesthetics are maintained on all cards.
+* **Hardware-Accelerated Motion**: Any background mesh or scroll animations must remain promoted to GPU (`will-change: transform` or `transform: translate3d(0,0,0)`) to maintain 60FPS fluid rendering and near-zero CPU usage.
+
+---
+
+## 🧼 SANDBOX PURITY & MOCK INTEGRITY
+
+* **No-Config Fallbacks**: Always preserve mock/offline data fallback blocks inside all API connectors (Zendesk, Dynatrace, Slack). If environment variables are missing, the system must gracefully fall back to full-parity mock responses rather than throwing 500 blocks.
+* **Reset Purity**: Ensure the "Reset Simulation" routine (`POST /api/demo/reset`) successfully clears active Firestore records and purges created test tickets tagged with `incident-test` to keep the testing environment spotless.
+* **Database Cleanups**: For local database scrubs, use `node scripts/clear_incidents.js`.
+
+---
+
+## 📈 VERIFICATION PROTOCOL
+
+Before ending your turn or claiming success:
+1. Always run `npm run build` to verify that both the Vite compilation and TypeScript backend compilation pass with absolutely zero compilation errors.
+2. Ensure you have not broken local file import extensions in either backend or frontend layers.
