@@ -27,11 +27,65 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
   const correctPasscode = process.env.DEMO_BYPASS_PASSCODE;
 
   // Check 1: Guest passcode bypass
-  if (token === correctPasscode) {
+  if (correctPasscode && correctPasscode.trim() !== '' && token === correctPasscode) {
+    (req as any).user = {
+      email: "judge-guest@gemini-sre.org",
+      displayName: "Devpost Hackathon Judge (Guest)",
+      photoURL: "https://api.dicebear.com/7.x/bottts/svg?seed=judge"
+    };
     return next();
   }
 
-  // Check 2: Attempt decoding as Google OAuth ID Token JWT
+  // Check 2: Mock Session Bypass (allowed in local dev, blocked in production if passcode is configured)
+  if (token.startsWith('mock_session_')) {
+    const isProduction = process.env.NODE_ENV === 'production';
+    const hasPasscode = correctPasscode && correctPasscode.trim() !== '';
+
+    if (isProduction && hasPasscode) {
+      return res.status(401).json({ 
+        error: 'Unauthorized', 
+        message: 'Access Denied: Mock sessions are disabled in production. Please use the Guest Passcode.' 
+      });
+    }
+
+    const isSupport = token.includes('_support_');
+    const isSre = token.includes('_sre_');
+    const isCustom = token.includes('_custom_');
+
+    let email = 'sandbox.operator@google.com';
+    let displayName = 'Sandbox Operator';
+
+    if (isSupport) {
+      email = 'katie.support@google.com';
+      displayName = 'Katie (Support Lead)';
+    } else if (isSre) {
+      email = 'alex.sre@google.com';
+      displayName = 'Alex (SRE Lead)';
+    } else if (isCustom) {
+      const parts = token.split('_');
+      if (parts[3]) {
+        try {
+          const decodedEmail = Buffer.from(parts[3], 'base64').toString('utf8');
+          if (decodedEmail && decodedEmail.includes('@')) {
+            email = decodedEmail.trim().toLowerCase();
+            const prefix = email.split('@')[0];
+            displayName = prefix.charAt(0).toUpperCase() + prefix.slice(1) + ' (Guest)';
+          }
+        } catch (err) {
+          console.error('[Auth Check] Failed to decode base64 email from custom mock session token:', err);
+        }
+      }
+    }
+
+    (req as any).user = {
+      email,
+      displayName,
+      photoURL: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(email)}`
+    };
+    return next();
+  }
+
+  // Check 3: Attempt decoding as Google OAuth ID Token JWT
   try {
     const parts = token.split('.');
     if (parts.length !== 3) {

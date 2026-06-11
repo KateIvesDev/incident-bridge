@@ -25,35 +25,6 @@ router.get('/incidents', async (req, res) => {
   }
 });
 
-const checkAndDispatch = async (incidentId: string, incident: any) => {
-  const approvals = incident.approvals || {};
-  if (approvals.sre && approvals.support) {
-    await updateIncidentState(incidentId, 'EXECUTING');
-
-    // Simulate dispatching for the Hackathon by posting the approved briefing to Slack
-    if (incident.slackChannelId && incident.drafts?.slackBriefing) {
-      const finalTriageResult = incident.triageResult || {
-         relatedTicketsCount: "Unknown", 
-         topOrganizations: ["Unknown"], 
-         probableCause: "Confirmed" 
-      };
-      
-      const finalMessage = buildTriageMessage(incidentId, incident.dynatraceContext, finalTriageResult, true);
-      
-      // Append the dispatched notification
-      finalMessage.blocks.push({
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `✅ *All Incident Communications successfully dispatched by the IC and Support Teams!*`
-        }
-      });
-
-      await updateSlackMessage(incident.slackChannelId, incident.slackMessageTs, finalMessage);
-    }
-  }
-};
-
 router.post('/incidents/:id/approve/sre', async (req, res) => {
   try {
     const incidentId = req.params.id;
@@ -63,9 +34,36 @@ router.post('/incidents/:id/approve/sre', async (req, res) => {
 
     const approvals = incident.approvals || {};
     approvals.sre = true;
-    await updateIncidentState(incidentId, incident.state, { approvals });
 
-    await checkAndDispatch(incidentId, { ...incident, approvals });
+    // Transition incident status to EXECUTING immediately upon SRE approval,
+    // independent of Support team activities!
+    await updateIncidentState(incidentId, 'EXECUTING', { approvals });
+
+    // Simulate dispatching for the Hackathon by posting the SRE-approved briefing to Slack
+    if (incident.slackChannelId && incident.slackMessageTs && incident.drafts?.slackBriefing) {
+      try {
+        const finalTriageResult = incident.triageResult || {
+           relatedTicketsCount: "Unknown", 
+           topOrganizations: ["Unknown"], 
+           probableCause: "Confirmed" 
+        };
+        
+        const finalMessage = buildTriageMessage(incidentId, incident.dynatraceContext, finalTriageResult, true);
+        
+        // Append the SRE dispatched notification
+        finalMessage.blocks.push({
+          type: "section",
+          text: {
+            type: "mrkdwn",
+            text: `📢 *Incident Status Update:* The Incident Commander has declared the incident as *ACTIVE & EXECUTING* and published the Public Status Page Update.`
+          }
+        });
+
+        await updateSlackMessage(incident.slackChannelId, incident.slackMessageTs, finalMessage);
+      } catch (slackError) {
+        console.warn('[Slack Warn] Failed to update Slack message during status page publication, continuing:', slackError);
+      }
+    }
 
     res.status(200).json({ success: true, fullyApproved: approvals.sre && approvals.support });
   } catch (error) {
@@ -83,6 +81,8 @@ router.post('/incidents/:id/approve/support', async (req, res) => {
 
     const approvals = incident.approvals || {};
     approvals.support = true;
+
+    // Support approval keeps the current incident state (independent of Support activities!)
     await updateIncidentState(incidentId, incident.state, { approvals });
 
     // Mock Zendesk Master Problem Ticket Creation
@@ -91,11 +91,56 @@ router.post('/incidents/:id/approve/support', async (req, res) => {
        console.log(`[Zendesk Mock] Linked child tickets to Master Problem Ticket.`);
     }
 
-    await checkAndDispatch(incidentId, { ...incident, approvals });
+    // Post threaded notifications inside Slack for the Support team activities
+    if (incident.slackChannelId) {
+      try {
+        await postSlackMessage(incident.slackChannelId, {
+           text: `✅ *Support Operations Pipeline synced!* Master Problem Ticket created & customer ticket comments posted.`,
+           thread_ts: incident.slackMessageTs
+        });
+
+        if (approvals.sre && approvals.support) {
+          await postSlackMessage(incident.slackChannelId, {
+             text: `🎉 *Dual Alignment Secured:* Both SRE and Support activities are fully complete.`,
+             thread_ts: incident.slackMessageTs
+          });
+        }
+      } catch (slackError) {
+        console.warn('[Slack Warn] Failed to post Support pipeline sync status to Slack, continuing:', slackError);
+      }
+    }
 
     res.status(200).json({ success: true, fullyApproved: approvals.sre && approvals.support });
   } catch (error) {
     console.error('Error approving Support comms:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+router.post('/incidents/:id/resolve', async (req, res) => {
+  try {
+    const incidentId = req.params.id;
+    const incident = await getIncident(incidentId);
+    
+    if (!incident) return res.status(404).json({ error: 'Incident not found' });
+
+    await updateIncidentState(incidentId, 'RESOLVED');
+
+    // Thread Slack notification of resolution if channel exists
+    if (incident.slackChannelId) {
+      try {
+        await postSlackMessage(incident.slackChannelId, {
+           text: `✅ *Incident Resolved:* SRE has successfully completed runbook remediation. Traffic has normalized.`,
+           thread_ts: incident.slackMessageTs
+        });
+      } catch (slackError) {
+        console.warn('[Slack Warn] Failed to post resolution to Slack:', slackError);
+      }
+    }
+
+    res.status(200).json({ success: true, state: 'RESOLVED' });
+  } catch (error) {
+    console.error('Error resolving incident:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

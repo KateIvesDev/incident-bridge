@@ -2,7 +2,9 @@
 
 Incident Bridge is an AI-agent-orchestrated, Model Context Protocol (MCP)-driven incident response and automated communication engine. By bridging the gap between SRE observability alerts (**Dynatrace**), customer support queues (**Zendesk**), and collaboration hubs (**Slack**), Incident Bridge automates the complex stages of identifying, triaging, drafting, and dispatching communications during critical system outages.
 
-Powered by the **Google Gemini API** and hosted as an Express-integrated server, it enables SREs and Support Leads to coordinate real-time incident resolution, proactive risk assessment, and customer reassurance from a single, unified workflow.
+Implemented as a serverless, programmatic **code-first Google Cloud Agent Builder runtime** powered by the **Google Gemini API** (`@google/genai`) and deployed directly to **Google Cloud Run**, it enables SREs and Support Leads to coordinate real-time incident resolution, proactive risk assessment, and customer reassurance from a single, unified workspace.
+
+The entire cognitive and triage lifecycle is fully code-driven, running via an active fast-polling and adaptive decaying loop inside [src/index.ts](file:///Users/katieives/incident-bridge/src/index.ts#L50-L208). This loop leverages `@google/genai` structured outputs, coordinating tools and state transitions across our SRE Triage Agent ([src/agents/triage.ts](file:///Users/katieives/incident-bridge/src/agents/triage.ts)) and Drafting Agent ([src/agents/drafting.ts](file:///Users/katieives/incident-bridge/src/agents/drafting.ts)) under a unified deterministic coordinator ([src/agents/coordinator.ts](file:///Users/katieives/incident-bridge/src/agents/coordinator.ts)).
 
 ---
 
@@ -76,7 +78,7 @@ Incident Bridge separates incident management into three distinct, structured st
 1. **Webhook Ingestion**: When **Dynatrace** detects a problem (e.g., failure rate increase on `payment-svc-v2`), it fires a webhook to the `/dynatrace/problem` endpoint. 
 2. **State Store Initialization**: The backend instantiates a record in **Cloud Firestore** under the `EVALUATING` state and broadcasts an initial alert to Slack.
 3. **Continuous Background Triaging**: A 10-second fast-polling loop initiates the SRE Triage Agent:
-   - Queries **Dynatrace Grail Logs** via the **Dynatrace MCP Server** (`execute-dql`) to isolate failing merchant accounts (`merchant.id` attributes).
+   - **Targeted DQL Lakehouse Extraction**: Uses the custom **Dynatrace MCP Server** (`execute-dql` tool) to execute targeted DQL queries directly against Dynatrace's **Grail data lakehouse** to extract precise, high-fidelity error contexts (such as specific transaction merchant IDs and customer session traces).
    - Employs **Gemini 2.5 Flash** along with a semantic mapping file `src/config/service_map.json` to translate infrastructure errors into customer-facing terms.
    - Uses the **Zendesk MCP Server** to fetch and filter customer tickets filed within the last 36 hours.
    - **Proactive Risk Matrix**: Correlates the telemetry failing list with open Zendesk support tickets. It computes the total portfolio **Business Exposure** (impacted ARR) and splits customers into **🔴 Active Complainants** (failing + opened ticket) and **🟢 Silent Sufferers** (failing in telemetry + has not opened a support ticket yet).
@@ -107,7 +109,7 @@ Incident Bridge separates incident management into three distinct, structured st
 - **Frontend SPA**: [Vite](https://vite.dev/) & [React](https://react.dev/) compiling a reactive Vanilla CSS interface with glassmorphic layouts, modern typography (Inter), and custom scrolling consoles.
 - **Database & State Store**: [Cloud Firestore](https://firebase.google.com/docs/firestore) utilizing the official `firebase-admin` SDK.
 - **AI Core**: [Google Gen AI SDK](https://github.com/google/generative-ai-js) (`@google/genai`) harnessing structured output schemas for deterministic JSON responses.
-- **Model Context Protocol (MCP)**: `@modelcontextprotocol/sdk` utilized to integrate in-process Zendesk and external Dynatrace servers.
+- **Model Context Protocol (MCP)**: `@modelcontextprotocol/sdk` utilized to integrate in-process Zendesk and a custom Dynatrace server. The custom Dynatrace MCP server executes targeted DQL queries directly against Dynatrace's **Grail data lakehouse** to extract precise, high-fidelity error contexts (such as specific transaction merchant IDs and customer session traces).
 
 ---
 
@@ -154,9 +156,17 @@ incident-bridge/
 
 ---
 
-## ⚙️ Environment Configuration
+## ⚙️ Environment Setup & Configuration
 
-Create a `.env` file in the root directory. You can use the provided `.env.example` as a template:
+Incident Bridge integrates multiple enterprise platforms to synchronize SRE and support response channels. For a streamlined, step-by-step setup guide for each integration, please refer to the dedicated documentation files:
+
+*   👑 **[Dynatrace Setup Guide](./docs/DYNATRACE_SETUP.md)**: Configuring classic endpoint ingestion, platform API tokens, and MCP server permissions.
+*   💬 **[Slack App Setup Guide](./docs/SLACK_SETUP.md)**: Creating custom Slack apps, configuring Bot User scopes, and inviting your bot to channels.
+*   📞 **[Zendesk Setup Guide](./docs/ZENDESK_SETUP.md)**: Authenticating Admin API tokens, adding organization domains, and automated ticket seeding.
+
+### Core Environment Template (`.env`)
+
+Create a `.env` file in the root directory. You can use the provided [`.env.example`](./.env.example) as a baseline template:
 
 ```ini
 # --- AUTH GATE CONFIGURATION ---
@@ -166,7 +176,7 @@ GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
 
 # --- DYNATRACE CONFIGURATION ---
 DYNATRACE_ENDPOINT=https://your-env.live.dynatrace.com # Your Dynatrace Tenant URL
-DYNATRACE_API_TOKEN=dt0c01.XXXX.XXXX                  # API token with entity & event ingest permissions
+DYNATRACE_API_TOKEN=dt0c01.XXXX.XXXX                  # API token with scopes: entities.write, events.ingest, logs.ingest
 DYNATRACE_MCP_URL=http://localhost:XXXX/rpc            # Or the URL of your Dynatrace MCP Gateway
 DYNATRACE_MCP_TOKEN=your-dynatrace-mcp-bearer-token    # Bearer token for authenticating with Dynatrace MCP
 
@@ -207,8 +217,7 @@ Incident Bridge comes equipped with a dedicated **Demo Control Panel** at `http:
 1. Under the **SRE Command Center** tab in your active incident dashboard:
    - **Retro Diagnostic Console**: Watch the typewriter-animated terminal process raw log files, invoke MCP tools, and classify tickets.
    - **Business Exposure Widget**: Instantly review total portfolio risk (e.g. `$425,000 ARR` at risk) along with a detailed list of **Active Complainants** vs **Silent Sufferers**.
-   - **Proactive Outreach**: Direct SRE action: click **"Notify Account Owner"** to run a simulated automated outreach warning silent clients before they complain, locking the UI element to `Alert Sent`.
-
+  
 ### 4. 5-Minute Auto-Declaration Failsafe
 * SREs have **5 minutes** from incident alert creation to declare. 
 * If unattended, the **background poll scheduler automatically declares the incident**, generating the communications drafts and updating state to `PENDING_APPROVAL`, ensuring judges can still view the drafts even if they step away!
@@ -241,9 +250,12 @@ ZENDESK_API_TOKEN=ZENDESK_API_TOKEN:latest,\
 ZENDESK_SUBDOMAIN=ZENDESK_SUBDOMAIN:latest,\
 ZENDESK_EMAIL=ZENDESK_EMAIL:latest,\
 GEMINI_API_KEY=GEMINI_API_KEY:latest,\
+DYNATRACE_ENDPOINT=DYNATRACE_ENDPOINT:latest,\
 DYNATRACE_API_TOKEN=DYNATRACE_API_TOKEN:latest,\
 DYNATRACE_MCP_URL=DYNATRACE_MCP_URL:latest,\
+DYNATRACE_MCP_TOKEN=DYNATRACE_MCP_TOKEN:latest,\
+DYNATRACE_WEBHOOK_SECRET=DYNATRACE_WEBHOOK_SECRET:latest,\
+ALLOWED_INDIVIDUAL_EMAILS=ALLOWED_INDIVIDUAL_EMAILS:latest,\
+DEMO_BYPASS_PASSCODE=DEMO_BYPASS_PASSCODE:latest,\
 GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest
 ```
-
----

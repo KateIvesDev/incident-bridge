@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import SreCenter from './components/SreCenter';
+import SupportHub from './components/SupportHub';
 
 // Types
 interface WhitelistedUser {
@@ -20,13 +22,13 @@ export default function App() {
     allowedIndividualEmails: string[];
     googleClientId?: string;
     firebase: any;
+    hasBypassPasscode?: boolean;
   } | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [customEmail, setCustomEmail] = useState('');
   const [passcode, setPasscode] = useState('');
-  const [isPasscodeFieldOpen, setIsPasscodeFieldOpen] = useState(false);
   const [isAuthLoading, setIsPasscodeLoading] = useState(false);
-  const [selectedMockRole, setSelectedMockRole] = useState<'sre' | 'support' | 'custom'>('sre');
+  const [selectedMockRole, setSelectedMockRole] = useState<'operator' | 'custom'>('operator');
 
   // Active Incident & Simulator State
   const [isSimulating, setIsSimulating] = useState(false);
@@ -42,6 +44,13 @@ export default function App() {
   // SRE Dashboard State
   const [isDeclaring, setIsDeclaring] = useState(false);
   const [statusPagePublished, setStatusPagePublished] = useState(false);
+
+  // Runbook Remediation State
+  const [authorizedRunbookTitle, setAuthorizedRunbookTitle] = useState<string | null>(null);
+  const [isAuthorizingRunbook, setIsAuthorizingRunbook] = useState<any | null>(null);
+  const [runbookExecutionLogs, setRunbookExecutionLogs] = useState<string[]>([]);
+  const [runbookExecState, setRunbookExecState] = useState<'idle' | 'executing' | 'success' | 'failed'>('idle');
+  const [runbookPasscode, setRunbookPasscode] = useState('');
   
   // Dynatrace Live DQL State
   const [dqlQuery, setDqlQuery] = useState('fetch logs | filter log.level == "ERROR" | summarize count()');
@@ -56,28 +65,89 @@ export default function App() {
   const [zendeskMasterTicketId, setZendeskMasterTicketId] = useState<number | null>(null);
   const [isNotesSynced, setIsNotesSynced] = useState(false);
   const [notifiedMerchants, setNotifiedMerchants] = useState<string[]>([]);
+  const [loadingProactiveMerchants, setLoadingProactiveMerchants] = useState<string[]>([]);
+
+  // Toast notifications state
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+  };
 
   // Ref for terminal logs auto-scroll
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const zendeskTerminalEndRef = useRef<HTMLDivElement>(null);
   const sreTerminalEndRef = useRef<HTMLDivElement>(null);
 
-  // Load config on mount
+  // Load config on mount and restore authentication state
   useEffect(() => {
     fetch('/api/demo/config')
       .then(res => res.json())
       .then(data => {
         setAuthConfig(data);
-        // Since token is memory-only and is lost on refresh, we clear local storage and prompt for fresh login.
         const storedUser = localStorage.getItem('demo-user');
-        if (storedUser) {
-          localStorage.removeItem('demo-user');
-          setUser(null);
-          setScreen('auth');
+        const storedToken = localStorage.getItem('demo-token') || sessionStorage.getItem('demo-token');
+        if (storedUser && storedToken) {
+          setUser({ ...JSON.parse(storedUser), token: storedToken });
+          setToken(storedToken);
         }
       })
       .catch(err => console.error('Failed to load demo config', err));
   }, []);
+
+  // Check URL for passcode query parameter to auto-fill the login form
+  useEffect(() => {
+    // Check both standard query parameters (e.g., /?passcode=123#/auth) 
+    // and hash-based query parameters (e.g., /#/auth?passcode=123)
+    const urlParams = new URLSearchParams(window.location.search);
+    let urlPasscode = urlParams.get('passcode');
+    
+    if (!urlPasscode && window.location.hash.includes('?')) {
+      const hashQueryString = window.location.hash.split('?')[1];
+      const hashParams = new URLSearchParams(hashQueryString);
+      urlPasscode = hashParams.get('passcode');
+    }
+
+    if (urlPasscode) {
+      setPasscode(urlPasscode);
+    }
+  }, []);
+
+  // Client-side Hash Router for URL-addressable navigation and refresh resilience
+  useEffect(() => {
+    const handleHashChange = () => {
+      const hash = window.location.hash;
+      const parsedScreen = hash.replace(/^#\/?/, '') as 'auth' | 'simulator' | 'dashboard';
+      const isValidScreen = ['auth', 'simulator', 'dashboard'].includes(parsedScreen);
+      const targetScreen = isValidScreen ? parsedScreen : 'auth';
+
+      const storedUser = localStorage.getItem('demo-user');
+      const storedToken = localStorage.getItem('demo-token') || sessionStorage.getItem('demo-token');
+      const isAuthenticated = user || (storedUser && storedToken);
+
+      if (!isAuthenticated) {
+        if (window.location.hash !== '#/auth') {
+          window.location.hash = '#/auth';
+        } else {
+          setScreen('auth');
+        }
+      } else {
+        if (window.location.hash === '' || window.location.hash === '#/auth' || window.location.hash === '#/') {
+          window.location.hash = '#/simulator';
+        } else {
+          setScreen(targetScreen);
+        }
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+
+    if (authConfig) {
+      handleHashChange();
+    }
+
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [authConfig, user]);
 
   // Sync scroll
   useEffect(() => {
@@ -92,11 +162,15 @@ export default function App() {
     }
   }, [zendeskLogs]);
 
+  // Auto-dismiss toast notification after 4 seconds
   useEffect(() => {
-    if (sreTerminalEndRef.current) {
-      sreTerminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    if (toast) {
+      const timer = setTimeout(() => {
+        setToast(null);
+      }, 4000);
+      return () => clearTimeout(timer);
     }
-  }, [activeIncident?.triageLogs]);
+  }, [toast]);
 
   // Handle Poll for latest incident state once in dashboard
   useEffect(() => {
@@ -113,6 +187,34 @@ export default function App() {
     return () => clearInterval(interval);
   }, [screen, activeIncident]);
 
+  // Auto-reset completed incident when landing on simulator
+  useEffect(() => {
+    if (screen === 'simulator' && activeIncident?.state === 'RESOLVED') {
+      console.log('Auto-resetting completed incident for a fresh simulation slate...');
+      try {
+        fetch('/api/demo/reset', {
+          method: 'POST',
+          headers: { 
+            'Content-Type': 'application/json',
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          }
+        }).then(() => {
+          setActiveIncident(null);
+          setZendeskStep(1);
+          setZendeskLogs([]);
+          setZendeskMasterTicketId(null);
+          setIsNotesSynced(false);
+          setStatusPagePublished(false);
+          setAuthorizedRunbookTitle(null);
+          setIsAuthorizingRunbook(null);
+          setRunbookExecutionLogs([]);
+          setRunbookExecState('idle');
+          setRunbookPasscode('');
+        });
+      } catch (e) {}
+    }
+  }, [screen, activeIncident?.state, token]);
+
   const fetchLatestIncident = async (showLoading = false) => {
     if (showLoading) setDashboardLoading(true);
     try {
@@ -125,13 +227,19 @@ export default function App() {
         const incident = await res.json();
         setActiveIncident(incident);
         
+        setStatusPagePublished(incident.approvals?.sre || false);
+        
         // Reset Zendesk stepper if a completely new incident is loaded
         if (activeIncident && activeIncident.id !== incident.id) {
           setZendeskStep(1);
           setZendeskMasterTicketId(null);
           setIsNotesSynced(false);
           setZendeskLogs([]);
-          setStatusPagePublished(false);
+          setAuthorizedRunbookTitle(null);
+          setIsAuthorizingRunbook(null);
+          setRunbookExecutionLogs([]);
+          setRunbookExecState('idle');
+          setRunbookPasscode('');
         }
       } else {
         setActiveIncident(null);
@@ -201,10 +309,11 @@ export default function App() {
 
       setUser(matchedUser);
       setToken(jwt);
+      sessionStorage.setItem('demo-token', jwt);
       // Strip token before storing in localStorage to prevent credential leakage
       const { token: _, ...userWithoutToken } = matchedUser;
       localStorage.setItem('demo-user', JSON.stringify(userWithoutToken));
-      setScreen('simulator');
+      window.location.hash = '#/simulator';
       setAuthError(null);
     } catch (e: any) {
       console.error("Error processing Google login:", e);
@@ -214,7 +323,7 @@ export default function App() {
 
   // Render Google Sign-In Button on mount/config load
   useEffect(() => {
-    if (!authConfig || !authConfig.googleClientId || screen !== 'auth' || isPasscodeFieldOpen) return;
+    if (!authConfig || !authConfig.googleClientId || screen !== 'auth') return;
 
     let attempts = 0;
     const initGoogleGsi = () => {
@@ -246,7 +355,7 @@ export default function App() {
     };
 
     initGoogleGsi();
-  }, [authConfig, screen, isPasscodeFieldOpen]);
+  }, [authConfig, screen]);
 
   // Auth gate validator
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -254,51 +363,44 @@ export default function App() {
     setAuthError(null);
     setIsPasscodeLoading(true);
 
-    const emailToValidate = selectedMockRole === 'sre' 
-      ? 'alex.sre@google.com' 
-      : selectedMockRole === 'support' 
-      ? 'katie.support@google.com' 
-      : customEmail.trim();
+    const isCustom = selectedMockRole === 'custom' && customEmail.trim().length > 0;
+    const emailToValidate = isCustom ? customEmail.trim() : 'sandbox.operator@google.com';
 
-    if (!emailToValidate || !emailToValidate.includes('@')) {
+    if (isCustom && !emailToValidate.includes('@')) {
       setAuthError('Please enter a valid email address.');
       setIsPasscodeLoading(false);
       return;
     }
 
-    const lowerEmail = emailToValidate.toLowerCase();
-    const domain = lowerEmail.substring(lowerEmail.lastIndexOf('@') + 1);
+    const randomSuffix = Math.random().toString(36).substring(2, 10);
+    let mockToken = '';
+    let email = 'sandbox.operator@google.com';
+    let displayName = 'Sandbox Operator';
 
-    // Whitelist check
-    const allowedDomains = ['google.com', 'dynatrace.com', 'devpost.com', 'rapid-agent.devpost.com'];
-    const whitelistedIndividualEmails = authConfig?.allowedIndividualEmails || [];
-
-    const isDomainAllowed = allowedDomains.includes(domain);
-    const isEmailAllowed = whitelistedIndividualEmails.includes(lowerEmail);
-
-    if (!isDomainAllowed && !isEmailAllowed) {
-      setAuthError(`Access Blocked: Your email domain (${domain}) is not whitelisted. Access is strictly restricted to judges from Google, Dynatrace, Devpost and explicitly whitelisted emails.`);
-      setIsPasscodeLoading(false);
-      return;
+    if (isCustom) {
+      email = emailToValidate.toLowerCase();
+      const prefix = email.split('@')[0];
+      displayName = prefix.charAt(0).toUpperCase() + prefix.slice(1) + ' (Guest)';
+      const base64Email = btoa(email);
+      mockToken = `mock_session_custom_${base64Email}_${randomSuffix}`;
+    } else {
+      mockToken = `mock_session_operator_${randomSuffix}`;
     }
 
     const matchedUser: WhitelistedUser = {
-      email: emailToValidate,
-      displayName: selectedMockRole === 'sre' 
-        ? 'Alex (SRE Lead)' 
-        : selectedMockRole === 'support' 
-        ? 'Katie (Support Lead)' 
-        : emailToValidate.split('@')[0],
-      photoURL: `https://api.dicebear.com/7.x/bottts/svg?seed=${emailToValidate}`,
-      token: "Fake-token" // Default fallback for local mock auth simulation
+      email,
+      displayName,
+      photoURL: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(email)}`,
+      token: mockToken
     };
 
     setUser(matchedUser);
-    setToken("Fake-token");
+    setToken(mockToken);
+    localStorage.setItem('demo-token', mockToken);
     // Strip token before storing in localStorage to prevent credential leakage
     const { token: _, ...userWithoutToken } = matchedUser;
     localStorage.setItem('demo-user', JSON.stringify(userWithoutToken));
-    setScreen('simulator');
+    window.location.hash = '#/simulator';
     setIsPasscodeLoading(false);
   };
 
@@ -321,10 +423,11 @@ export default function App() {
       } else {
         setUser(data.user);
         setToken(data.user.token);
+        localStorage.setItem('demo-token', data.user.token);
         // Strip token before storing in localStorage to prevent credential leakage
         const { token: _, ...userWithoutToken } = data.user;
         localStorage.setItem('demo-user', JSON.stringify(userWithoutToken));
-        setScreen('simulator');
+        window.location.hash = '#/simulator';
       }
     } catch (err: any) {
       setAuthError('Connection failed. Please ensure the backend is running.');
@@ -333,14 +436,93 @@ export default function App() {
     }
   };
 
-  // Trigger Simulation Outage
+  // Create Proactive Zendesk Support Ticket for Silent Impact Accounts
+  const handleCreateProactiveTicket = async (cand: any, currentIncident?: any) => {
+    if (loadingProactiveMerchants.includes(cand.id) || notifiedMerchants.includes(cand.id)) return;
+
+    setLoadingProactiveMerchants(prev => [...prev, cand.id]);
+
+    const incidentToUse = currentIncident || activeIncident;
+
+    // Check if we have an AI-crafted proactive ticket draft for this specific merchant
+    let subject = `[Proactive Support] Transaction issues detected for ${cand.name}`;
+    let description = `Hello,
+
+This is an automated proactive support ticket created by our SRE Incident Bridge team. 
+
+Our active telemetry systems have detected elevated transaction failure rates or error loops affecting your merchant account (${cand.name}) starting at approximately ${cand.lastErrorLogged}.
+
+Details of detected anomalies:
+- Account Tier: ${cand.tier}
+- Impact Level: $${cand.arr.toLocaleString()} ARR portfolio value
+- Telemetry Indicators: Elevated checkout/payment-service transaction exceptions
+
+We have proactively opened this ticket on your behalf and our SRE team is actively working to resolve the underlying root cause. We will post updates directly to this ticket as soon as we have more information. You do not need to take any action at this time.
+
+Best regards,
+SRE Proactive Support Operations`;
+
+    if (incidentToUse?.drafts?.proactiveTickets && Array.isArray(incidentToUse.drafts.proactiveTickets)) {
+      const draft = incidentToUse.drafts.proactiveTickets.find(
+        (t: any) => t.merchantId?.toLowerCase() === cand.id?.toLowerCase()
+      );
+      if (draft) {
+        console.log(`[Frontend] Using AI-crafted proactive ticket draft for ${cand.name}:`, draft);
+        subject = draft.subject;
+        description = draft.body;
+      }
+    }
+
+    try {
+      const res = await fetch('/api/demo/zendesk/create-proactive', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          merchantId: cand.id,
+          merchantName: cand.name,
+          ownerEmail: cand.owner || 'unknown@example.com',
+          subject,
+          description
+        })
+      });
+
+      const data = await res.json();
+      if (res.ok) {
+        setNotifiedMerchants(prev => [...prev, cand.id]);
+        
+        // Log to Zendesk Operations Terminal for deep immersion
+        setZendeskLogs(prev => [
+          ...prev, 
+          `[${new Date().toLocaleTimeString()}] 🟢 Created Proactive Ticket #${data.ticket.id} in Zendesk for ${cand.name} (${data.ticket.isMock ? 'SIMULATED' : 'LIVE'}).`
+        ]);
+
+        showToast(`📢 Proactive Support Ticket #${data.ticket.id} created successfully for ${cand.name}! Email notification dispatched to ${cand.owner || 'merchant contact'}.`, 'success');
+      } else {
+        showToast(`❌ Failed to create proactive ticket: ${data.message || data.error}`, 'error');
+      }
+    } catch (err: any) {
+      console.error('Error creating proactive ticket:', err);
+      showToast(`❌ Connection error: Could not contact backend to create proactive ticket.`, 'error');
+    } finally {
+      setLoadingProactiveMerchants(prev => prev.filter(id => id !== cand.id));
+    }
+  };
+
   const handleTriggerSimulation = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSimulating(true);
     setSimulationLogs([]);
 
+    const simulatedStartTimeMs = Date.now();
+    const simulatedStartTime = new Date(simulatedStartTimeMs).toISOString();
+    let currentLogTimeMs = simulatedStartTimeMs;
+
     const log = (msg: string) => {
-      setSimulationLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
+      currentLogTimeMs += 800; // Increment slightly to look organic
+      setSimulationLogs(prev => [...prev, `[${new Date(currentLogTimeMs).toLocaleTimeString('en-US', { hour12: false })}] ${msg}`]);
     };
 
     log(`📡 Auto-detecting seeded Zendesk tickets...`);
@@ -361,7 +543,11 @@ export default function App() {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ simulationType: simulationScenario })
+        body: JSON.stringify({ 
+          simulationType: simulationScenario,
+          simulatedStartTime,
+          simulatedStartTimeMs
+        })
       });
 
       const data = await res.json();
@@ -373,7 +559,7 @@ export default function App() {
         await new Promise(resolve => setTimeout(resolve, 1200));
         
         await fetchLatestIncident(true);
-        setScreen('dashboard');
+        window.location.hash = '#/dashboard';
       } else {
         log(`❌ Error: ${data.error || 'Failed to trigger scenario'}`);
       }
@@ -468,7 +654,7 @@ export default function App() {
         const data = await res.json();
         if (res.ok) {
           setZendeskMasterTicketId(data.ticket.id);
-          log(`HTTP 201 Created -> Created Problem Ticket #${data.ticket.id} (${data.ticket.isMock ? 'SIMULATED MOCK' : 'LIVE ZENDESK'}).`);
+          log(`HTTP 201 Created -> Created Problem Ticket #${data.ticket.id} (${data.ticket.isMock ? '(Demo Mode)' : '(Live Zendesk)'}).`);
           setZendeskStep(2);
         } else {
           log(`❌ Error: ${data.error}`);
@@ -561,9 +747,16 @@ export default function App() {
     setUser(null);
     setToken(null);
     localStorage.removeItem('demo-user');
+    localStorage.removeItem('demo-token');
+    sessionStorage.removeItem('demo-token');
     setActiveIncident(null);
     setNotifiedMerchants([]);
-    setScreen('auth');
+    setAuthorizedRunbookTitle(null);
+    setIsAuthorizingRunbook(null);
+    setRunbookExecutionLogs([]);
+    setRunbookExecState('idle');
+    setRunbookPasscode('');
+    window.location.hash = '#/auth';
   };
 
   const handleResetPortal = async () => {
@@ -597,177 +790,350 @@ export default function App() {
         setZendeskMasterTicketId(null);
         setIsNotesSynced(false);
         setStatusPagePublished(false);
-        setScreen('simulator');
+        setAuthorizedRunbookTitle(null);
+        setIsAuthorizingRunbook(null);
+        setRunbookExecutionLogs([]);
+        setRunbookExecState('idle');
+        setRunbookPasscode('');
+        window.location.hash = '#/simulator';
       } else {
-        alert(`Failed to reset Demo Portal: ${res.statusText}`);
+        showToast(`Failed to reset Demo Portal: ${res.statusText}`, 'error');
       }
     } catch (e: any) {
-      alert(`Error resetting Demo Portal: ${e.message}`);
+      showToast(`Error resetting Demo Portal: ${e.message}`, 'error');
     } finally {
       setIsResetting(false);
     }
   };
 
+  const handleTriggerRunbookExecution = async (runbook: any) => {
+    setRunbookExecState('executing');
+    setRunbookExecutionLogs([]);
+    const logs = [
+      `[SRE AUTH] 🔐 Human-in-the-loop authorization signature validated. SRE credential matched: ${user?.email || 'sre-operator@google.com'}`,
+      `[RUNBOOK EXEC] 🚀 Initiating Remediation Action: "${runbook.title}"`,
+      `[RUNBOOK EXEC] 📡 Targeted Entity: ${activeIncident?.dynatraceContext?.ImpactedEntity || 'checkout-svc'}`,
+      `[RUNBOOK EXEC] 🔎 DQL Context matched. Extracting log signatures...`,
+      `[RUNBOOK EXEC] 🌐 Deploying command footprint...`,
+      `[RUNBOOK EXEC] 💻 Command: ${runbook.action}`,
+      `[RUNBOOK EXEC] 🔄 Rolling out cluster changes / traffic diversion...`,
+      `[RUNBOOK EXEC] ⏳ Estimated settling time: ${runbook.estimatedDowntime || '2 mins'}`,
+      `[RUNBOOK EXEC] 📊 Executing post-remediation health check on Grail...`,
+      `[RUNBOOK EXEC] 🟢 Health check passed! Error exception loop rate decayed to 0.00%.`,
+      `[RUNBOOK EXEC] 🎉 Remediation successfully applied! Incident successfully mitigated via AI Playbook Option.`
+    ];
+
+    for (let i = 0; i < logs.length; i++) {
+      setRunbookExecutionLogs(prev => [...prev, logs[i]]);
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+    setRunbookExecState('success');
+    setAuthorizedRunbookTitle(runbook.title);
+
+    if (activeIncident) {
+      try {
+        await fetch(`/api/incidents/${activeIncident.id}/resolve`, {
+          method: 'POST',
+          headers: {
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          }
+        });
+      } catch (err) {
+        console.error('Failed to trigger incident resolution on backend:', err);
+      }
+      await fetchLatestIncident(false);
+    }
+  };
+
   return (
     <div className="relative min-h-screen pb-12">
-      {/* Background Mesh animated element */}
-      <div className="background-mesh"></div>
-
-      {/* 1. AUTH GATE SCREEN */}
+            {/* 1. AUTH GATE SCREEN */}
       {screen === 'auth' && (
-        <main className="flex min-h-screen items-center justify-center p-4">
-          <div className="glass-panel-glow w-full max-w-lg rounded-2xl p-8 fade-in-up text-center">
-            {/* Header / Logo */}
-            <div className="mb-6 flex justify-center text-violet-400">
-              <svg className="h-12 w-12 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13 10V3L4 14H11V21L20 10H13z" />
-              </svg>
-            </div>
-            
-            <h1 className="text-3xl font-extrabold tracking-tight text-white mb-2">Incident Bridge</h1>
-            <p className="text-slate-400 text-sm mb-6 leading-relaxed">
-              AI-Driven Observability & Support Ticket Orchestration Gateway. Secure, seamless cross-tool automated bridge.
-            </p>
+        <main className="min-h-screen flex items-center justify-center p-4 sm:p-6 lg:p-8 relative overflow-hidden">
+          <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 md:py-16 flex flex-col justify-center min-h-screen relative z-10 fade-in-up">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-start">
+              
+              {/* LEFT COLUMN: BRAND STORY & TECHNICAL PRODUCT CAPABILITIES */}
+              <div className="lg:col-span-7 space-y-8 text-left">
+                {/* Google Cloud Hackathon indicator badge */}
+                <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-violet-500/10 border border-violet-500/20 text-violet-300 text-xs font-semibold tracking-wide">
+                  <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-pulse"></span>
+                  <span>Google Cloud Rapid Agent Hackathon 2026</span>
+                </div>
 
-            {/* Config warning indicator */}
-            {authConfig && authConfig.isMockAuth && (
-              <div className="mb-6 bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs px-4 py-2.5 rounded-lg flex items-center gap-2.5 text-left">
-                <svg className="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                <span><strong>Demo Mode Active:</strong> Firebase is unconfigured, using strict email whitelisting simulated Google Sign-In.</span>
-              </div>
-            )}
-
-            {/* Auth forms */}
-            {!isPasscodeFieldOpen ? (
-              authConfig && !authConfig.isMockAuth && authConfig.googleClientId ? (
-                <div className="space-y-4 py-2 flex flex-col items-center">
-                  <div className="text-center w-full">
-                    <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider mb-4">Secure Google Sign-In Required</p>
-                    <div className="w-full flex justify-center py-2 bg-slate-950/40 rounded-xl border border-slate-900/80 p-6">
-                      <div id="google-signin-btn-container" className="w-full flex justify-center min-h-[44px]"></div>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed text-center px-4">
-                    Authorized domains: <code className="text-slate-400">@google.com</code>, <code className="text-slate-400">@dynatrace.com</code>, <code className="text-slate-400">@devpost.com</code>, <code className="text-slate-400">@rapid-agent.devpost.com</code>, or whitelisted personal emails.
+                {/* Captivating, Premium Gradient Title */}
+                <div className="space-y-4">
+                  <h1 className="text-4xl font-extrabold text-white">Incident Bridge</h1>
+                  <h2 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">
+                    Where Infrastructure Telemetry <br />
+                    Meets <span className="bg-linear-to-r from-violet-400 via-indigo-300 to-emerald-400 bg-clip-text text-transparent">Revenue Protection</span>
+                  </h2>
+                  <p className="text-slate-400 text-base sm:text-lg leading-relaxed max-w-2xl">
+                  When a critical outage hits, SREs race through server logs with no idea which enterprise clients are affected. Support gets flooded with angry tickets but has no idea why. The result: SLA breaches, panicked account managers, and clients churning before anyone even picks up the phone.
+                  </p>
+                  <p className="text-slate-400 text-base sm:text-lg leading-relaxed max-w-2xl">
+                    Incident Bridge closes that gap autonomously. The moment an anomaly is detected, a multi-agent AI pipeline cross-references live Dynatrace Grail telemetry - infrastructure error logs enriched with business context events (ARR, SLA thresholds, account ownership) - against your Zendesk support queue — segmenting affected accounts, predicting penalty exposure, and pre-drafting synchronized communications for both teams.
                   </p>
                 </div>
-              ) : (
-                <form onSubmit={handleAuthSubmit} className="space-y-4">
-                  <div className="text-left space-y-1.5">
-                    <label className="text-xs font-semibold text-slate-400">SELECT YOUR ROLE / PROFILE</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMockRole('sre')}
-                        className={`px-4 py-2.5 rounded-lg border text-sm font-medium transition-all ${
-                          selectedMockRole === 'sre'
-                            ? 'border-violet-500 bg-violet-500/10 text-violet-300'
-                            : 'border-slate-800 bg-slate-900/40 text-slate-400 hover:border-slate-700'
-                        }`}
-                      >
-                        🚀 SRE Lead
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMockRole('support')}
-                        className={`px-4 py-2.5 rounded-lg border text-sm font-medium transition-all ${
-                          selectedMockRole === 'support'
-                            ? 'border-violet-500 bg-violet-500/10 text-violet-300'
-                            : 'border-slate-800 bg-slate-900/40 text-slate-400 hover:border-slate-700'
-                        }`}
-                      >
-                        🛡️ Support Lead
-                      </button>
+
+                {/* Three Core Integration Pillars */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="glass-panel p-5 rounded-2xl border border-slate-900/60 hover:border-slate-850 transition-all flex flex-col gap-2 space-y-3 group">
+                    <div className="space-y-1.5">
+                      <span className="text-violet-400 text-xl font-bold block">Autonomous</span>
+                      <h3 className="text-white text-xs font-semibold uppercase tracking-wider">Ingestion</h3>
+                    </div>
+                    <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
+                      Live Dynatrace DQL telemetry ingested the moment an anomaly is detected — no manual alert triage.
+                    </p>
+                  </div>
+                  
+                  <div className="glass-panel p-5 rounded-2xl border border-slate-900/60 hover:border-slate-850 transition-all flex flex-col gap-2 space-y-3 group">
+                    <div className="space-y-1.5">
+                      <span className="text-indigo-400 text-xl font-bold block">Proactive</span>
+                      <h3 className="text-white text-xs font-semibold uppercase tracking-wider">Risk Matrix</h3>
+                    </div>
+                    <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
+                      Cross-references failing merchants against open tickets to surface clients suffering in silence before they escalate.
+                    </p>
+                  </div>
+
+                  <div className="glass-panel p-5 rounded-2xl border border-slate-900/60 hover:border-slate-850 transition-all flex flex-col gap-2 space-y-3 group">
+                    <div className="space-y-1.5">
+                      <span className="text-emerald-400 text-xl font-bold block">Closed-Loop</span>
+                      <h3 className="text-white text-xs font-semibold uppercase tracking-wider">Response</h3>
+                    </div>
+                    <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
+                      AI-drafted Slack alerts, status page updates, and Zendesk replies — ready to publish with one click.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Advanced Set-Theory Code Block */}
+                <div className="glass-panel p-5 rounded-2xl border border-slate-900/60 bg-slate-950/30 relative overflow-hidden group">
+                  <div className="absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-all">
+                    <svg className="h-20 w-20 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                    </svg>
+                  </div>
+                  <div className="flex items-center gap-2 mb-3">
+                    <div className="h-2 w-2 rounded-full bg-violet-400"></div>
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">Algorithmic Risk Engine</span>
+                  </div>
+                  <div className="font-mono text-xs sm:text-sm space-y-2 text-slate-300">
+                    <p className="text-slate-500">// Real-time Set-Intersection Mapping</p>
+                    <p>
+                      <span className="text-violet-400">const</span> <span className="text-indigo-300">EscalatedAccounts</span> = T.<span className="text-emerald-400">intersection</span>(C); <span className="text-slate-500">// T ∩ C (Errors + Ticket)</span>
+                    </p>
+                    <p>
+                      <span className="text-violet-400">const</span> <span className="text-indigo-300">SilentImpact</span> = T.<span className="text-emerald-400">difference</span>(C); <span className="text-slate-500">// T \ C (Errors only, Silent)</span>
+                    </p>
+                    <p>
+                      <span className="text-violet-400">const</span> <span className="text-indigo-300">TotalExposure</span> = T.<span className="text-emerald-400">reduce</span>((acc, m) =&gt; acc + m.ARR, <span className="text-amber-400">0</span>);
+                    </p>
+                  </div>
+                </div>
+
+                {/* "How It Works" Stepper Visualization */}
+                <div className="space-y-4 pt-2">
+                  <h4 className="text-slate-400 text-md font-bold uppercase tracking-wider">How It Works</h4>
+                  <div className="relative border-l border-slate-900 ml-2.5 pl-6 space-y-6 text-sm text-left">
+                    <div className="relative">
+                      <span className="absolute -left-[30px] top-1 h-3.5 w-3.5 rounded-full bg-indigo-500 ring-4 ring-slate-950"></span>
+                      <p className="text-slate-200 text-sm sm:text-base font-bold">1. Ingest Webhook Anomaly</p>
+                      <p className="text-slate-400 text-xs sm:text-sm leading-relaxed mt-1">
+                        An outage webhook from Dynatrace hits Google Cloud Run, instantly spawning a real-time, shared Firestore incident workspace.
+                      </p>
+                    </div>
+                    <div className="relative">
+                      <span className="absolute -left-[30px] top-1 h-3.5 w-3.5 rounded-full bg-violet-500 ring-4 ring-slate-950"></span>
+                      <p className="text-slate-200 text-sm sm:text-base font-bold">2. Expose the Silent Impact</p>
+                      <p className="text-slate-400 text-xs sm:text-sm leading-relaxed mt-1">
+                        The SRE Triage Agent queries Grail logs via DQL, fetches Zendesk tickets, segments affected accounts (Escalated vs. Silent Impact), and predicts real-time SLA ARR penalties.
+                      </p>
+                    </div>
+                    <div className="relative">
+                      <span className="absolute -left-[30px] top-1 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-4 ring-slate-950"></span>
+                      <p className="text-slate-200 text-sm sm:text-base font-bold">3. Execute Parallel Mitigation Tracks</p>
+                      <p className="text-slate-400 text-xs sm:text-sm leading-relaxed mt-1">
+                        SREs run validated runbooks and update public status pages. In parallel, Support bulk-links customer tickets in Zendesk and syncs personalized internal suggested responses.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* RIGHT COLUMN: INTERACTIVE OPERATOR GATEWAY TERMINAL */}
+              <div className="lg:col-span-5 flex justify-center w-full">
+                <div className="glass-panel-glow w-full max-w-lg rounded-3xl p-6 sm:p-8 space-y-6">
+                  {/* Header / Logo */}
+                  <div className="flex flex-col items-center space-y-3 text-center">
+                    <div className="p-3.5 rounded-2xl bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                      <svg className="h-8 w-8 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13 10V3L4 14H11V21L20 10H13z" />
+                      </svg>
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-2xl font-bold tracking-tight text-white">Live Demo Access</h2>
+                      <p className="text-slate-500 text-md px-2">Explore the live multi-agent demo</p>
                     </div>
                   </div>
 
-                  {selectedMockRole === 'custom' ? (
-                    <div className="text-left space-y-1">
-                      <label htmlFor="custom-email" className="text-xs font-medium text-slate-400">Or enter Whitelisted Email</label>
-                      <input
-                        id="custom-email"
-                        type="email"
-                        placeholder="e.g. name@google.com"
-                        value={customEmail}
-                        onChange={e => setCustomEmail(e.target.value)}
-                        className="w-full px-4 py-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-sm transition-all"
-                      />
-                    </div>
-                  ) : (
-                    <div className="text-center">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMockRole('custom')}
-                        className="text-xs text-violet-400 hover:text-violet-300 hover:underline"
-                      >
-                        Sign In with Custom Email Whitelist instead
-                      </button>
+                  {/* Config warning indicator */}
+                  {authConfig && authConfig.isMockAuth && (
+                    <div className="bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs px-4 py-3 rounded-xl flex items-start gap-2.5 text-left">
+                      <svg className="h-4 w-4 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      <span><strong>Demo Mode Active:</strong> Firebase unconfigured. Using strict email whitelist simulated Google Sign-In.</span>
                     </div>
                   )}
 
-                  <button
-                    type="submit"
-                    disabled={isAuthLoading}
-                    className="w-full flex items-center justify-center gap-3 bg-white text-slate-950 font-semibold py-3 px-4 rounded-xl hover:bg-slate-100 transition-all shadow-lg hover:scale-[1.01] active:scale-[0.99]"
-                  >
-                    <svg className="h-5 w-5" viewBox="0 0 24 24">
-                      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.18 1-.78 1.85-1.63 2.42v2.77h2.64c1.63-1.5 2.56-3.71 2.56-5.2z"/>
-                      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-2.64-2.77c-.74.5-1.68.8-2.72.8-2.85 0-5.27-1.92-6.13-4.51H1.05v2.85C2.86 19.8 7.01 23 12 23z"/>
-                      <path fill="#FBBC05" d="M5.87 13.86a6.83 6.83 0 0 1 0-2.22V8.79H1.05a11.96 11.96 0 0 0 0 6.42l4.82-1.35z"/>
-                      <path fill="#EA4335" d="M12 4.75c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.44 14.97 1 12 1 7.01 1 2.86 4.2 1.05 7.94l4.82 2.85c.86-2.59 3.28-4.51 6.13-4.51z"/>
-                    </svg>
-                    Sign In with Google
-                  </button>
-                </form>
-              )
-            ) : (
-              <form onSubmit={handlePasscodeBypass} className="space-y-4">
-                <div className="text-left space-y-1">
-                  <label htmlFor="passcode-input" className="text-xs font-semibold text-slate-400">ENTER REVIEWER BYPASS PASSCODE</label>
-                  <input
-                    id="passcode-input"
-                    type="password"
-                    placeholder="Enter Devpost Passcode"
-                    value={passcode}
-                    onChange={e => setPasscode(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-sm transition-all"
-                    required
-                  />
+                  <div className="space-y-6">
+
+                     {/* JUDGE ACCESS */}
+                    <div className="p-5 rounded-2xl bg-slate-950/40 border border-slate-900/60 space-y-4 text-left">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">Sign-in with Passcode</span>
+                        {authConfig?.hasBypassPasscode ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-500/10 border border-violet-500/20 text-violet-300 text-[10px] font-semibold">
+                            <span className="h-1 w-1 rounded-full bg-violet-400 animate-pulse"></span>
+                            Judge Access
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
+                            1-Click Sandbox
+                          </span>
+                        )}
+                      </div>
+ 
+                      {authConfig?.hasBypassPasscode ? (
+                        /* Case 1: Passcode Required (Production Guest Gate) */
+                        <form onSubmit={handlePasscodeBypass} className="space-y-4">
+                          <div className="space-y-1.5">
+                            <input
+                              id="passcode-input"
+                              type="password"
+                              placeholder="Enter passcode from Devpost submission"
+                              value={passcode}
+                              onChange={e => setPasscode(e.target.value)}
+                              className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-violet-800 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-sm transition-all"
+                              required
+                            />
+                          </div>
+ 
+                          <button
+                            type="submit"
+                            disabled={isAuthLoading}
+                            className="w-full flex items-center justify-center gap-3 bg-linear-to-r from-violet-600 to-indigo-600 text-white font-bold py-3 px-4 rounded-xl hover:from-violet-500 hover:to-indigo-500 hover:scale-[1.01] active:scale-[0.99] transition-all shadow-lg shadow-violet-950/30 disabled:opacity-50 text-sm cursor-pointer"
+                          >
+                            Enter Demo →
+                          </button>
+                        </form>
+                      ) : (
+                        /* Case 2: Local Dev (No passcode - 1-Click Launch) */
+                        <form onSubmit={handleAuthSubmit} className="space-y-4">
+                          <p className="text-xs text-slate-400 leading-relaxed">
+                            No passcode configured. Instantly explore the multi-agent incident dashboard in local dev mode.
+                          </p>
+ 
+                          {selectedMockRole === 'custom' ? (
+                            <div className="space-y-2 pt-1">
+                              <label htmlFor="custom-email" className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block font-mono">Custom Email Address</label>
+                              <input
+                                id="custom-email"
+                                type="email"
+                                placeholder="e.g. name@company.com"
+                                value={customEmail}
+                                onChange={e => setCustomEmail(e.target.value)}
+                                className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-900 text-white placeholder-slate-600 focus:outline-none focus:border-violet-500 text-sm transition-all"
+                                required
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedMockRole('operator');
+                                  setCustomEmail('');
+                                }}
+                                className="text-[10px] text-violet-400 hover:text-violet-300 underline cursor-pointer"
+                              >
+                                Back to Default Sandbox Operator
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="text-right">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedMockRole('custom')}
+                                className="text-xs text-violet-400 hover:text-violet-300 hover:underline transition-all cursor-pointer font-medium"
+                              >
+                                Sign In with Custom Email Address
+                              </button>
+                            </div>
+                          )}
+ 
+                          <button
+                            type="submit"
+                            disabled={isAuthLoading}
+                            className="w-full flex items-center justify-center gap-3 bg-linear-to-r from-violet-600 to-indigo-600 text-white font-bold py-3 px-4 rounded-xl hover:from-violet-500 hover:to-indigo-500 hover:scale-[1.01] active:scale-[0.99] transition-all shadow-lg shadow-violet-950/30 disabled:opacity-50 text-sm cursor-pointer"
+                          >
+                            Launch Sandbox Session →
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                    
+                    {/* GOOGLE SSO */}
+                    <div className="p-5 rounded-2xl bg-slate-950/40 border border-slate-900/60 space-y-4 text-left">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">Sign-in with Google</span>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
+                          <span className="h-1 w-1 rounded-full bg-emerald-400 animate-pulse"></span>
+                          Single Sign On
+                        </span>
+                      </div>
+                   
+                      {authConfig && !authConfig.isMockAuth && authConfig.googleClientId ? (
+                        <div className="w-full flex justify-center py-0.5 bg-[#1b73e8] rounded-xl border border-slate-900 p-4">
+                          <div id="google-signin-btn-container" className="w-full flex justify-center min-h-11"></div>
+                        </div>
+                      ) : (
+                        <div className="w-full flex justify-center py-2.5 bg-slate-950/50 rounded-xl border border-slate-900 p-4">
+                          <button
+                            type="button"
+                            disabled
+                            className="w-full max-w-[320px] flex items-center justify-center gap-3 bg-slate-900/40 border border-slate-800 text-slate-500 font-bold py-2.5 px-4 rounded-lg opacity-75 cursor-not-allowed text-xs"
+                          >
+                            <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24">
+                              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.18 1-.78 1.85-1.63 2.42v2.77h2.64c1.63-1.5 2.56-3.71 2.56-5.2z"/>
+                              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-2.64-2.77c-.74.5-1.68.8-2.72.8-2.85 0-5.27-1.92-6.13-4.51H1.05v2.85C2.86 19.8 7.01 23 12 23z"/>
+                              <path fill="#FBBC05" d="M5.87 13.86a6.83 6.83 0 0 1 0-2.22V8.79H1.05a11.96 11.96 0 0 0 0 6.42l4.82-1.35z"/>
+                              <path fill="#EA4335" d="M12 4.75c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.44 14.97 1 12 1 7.01 1 2.86 4.2 1.05 7.94l4.82 2.85c.86-2.59 3.28-4.51 6.13-4.51z"/>
+                            </svg>
+                            <span>Google SSO Inactive (Optional/Local Dev)</span>
+                          </button>
+                        </div>
+                      )}
+                      <p className="text-[12px] text-slate-500 leading-relaxed text-center">
+                        Whitelisted domains: <code className="text-slate-400">@google.com</code>, <code className="text-slate-400">@dynatrace.com</code>, <code className="text-slate-400">@devpost.com</code>
+                      </p>
+                    </div>                   
+                  </div>
+ 
+                  {/* Error alerts */}
+                  {authError && (
+                    <div className="mt-4 bg-red-500/10 border border-red-500/20 text-red-300 text-xs px-4 py-3 rounded-xl leading-relaxed text-left">
+                      {authError}
+                    </div>
+                  )}
+ 
+                  {/* Footer metadata */}
+                  <div className="pt-4 border-t border-slate-900/60 flex justify-between items-center text-[11px]">
+                    <span className="text-slate-600 font-medium">v1.1.0-secure</span>
+                  </div>
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={isAuthLoading}
-                  className="w-full bg-violet-600 text-white font-semibold py-2.5 px-4 rounded-xl hover:bg-violet-500 transition-all shadow-lg text-sm"
-                >
-                  Verify Bypass Passcode
-                </button>
-              </form>
-            )}
-
-            {/* Error alerts */}
-            {authError && (
-              <div className="mt-4 bg-red-500/10 border border-red-500/20 text-red-300 text-xs px-4 py-3 rounded-lg leading-relaxed text-left">
-                {authError}
               </div>
-            )}
 
-            {/* Toggle passcode bypass links */}
-            <div className="mt-6 border-t border-slate-900 pt-4 flex justify-between items-center text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPasscodeFieldOpen(!isPasscodeFieldOpen);
-                  setAuthError(null);
-                }}
-                className="text-slate-400 hover:text-white transition-all underline"
-              >
-                {isPasscodeFieldOpen ? 'Back to Google Login' : '🔑 Enter Judge Passcode Bypass'}
-              </button>
-              
-              <span className="text-slate-600 text-[10px]">v1.0.4-hackathon</span>
             </div>
           </div>
         </main>
@@ -787,7 +1153,7 @@ export default function App() {
                   type="button"
                   onClick={handleResetPortal}
                   disabled={isResetting || isSimulating}
-                  className="text-xs text-red-400 hover:text-red-300 flex items-center gap-1 hover:underline disabled:opacity-50"
+                  className="text-sm text-red-400 hover:text-red-300 flex items-center gap-1 hover:underline disabled:opacity-50"
                   title="Wipe Firebase active incidents and delete test tickets from Zendesk"
                 >
                   <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -796,7 +1162,7 @@ export default function App() {
                   Reset Portal
                 </button>
                 <span className="text-slate-800">|</span>
-                <button type="button" onClick={handleSignOut} className="text-xs text-slate-400 hover:text-white hover:underline">
+                <button type="button" onClick={handleSignOut} className="text-sm text-slate-400 hover:text-white hover:underline">
                   Sign Out
                 </button>
               </div>
@@ -808,7 +1174,7 @@ export default function App() {
 
             <form onSubmit={handleTriggerSimulation} className="space-y-6">
               <div className="space-y-3">
-                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Select Failure Scenario</label>
+                <label className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Select Failure Scenario</label>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Scenario A */}
                   <div
@@ -820,11 +1186,13 @@ export default function App() {
                     }`}
                   >
                     <div className="flex items-center gap-2 mb-1.5">
-                      <span className="text-lg">🛒</span>
+                      <svg className="h-5 w-5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
+                      </svg>
                       <h3 className="font-semibold text-white text-sm">Checkout Gateway Timeout</h3>
                     </div>
-                    <p className="text-slate-400 text-xs leading-relaxed">
-                      Simulates a Payment Gateway Database connection pool exhaustion. <strong>Correlates 3 checkout customer tickets.</strong>
+                    <p className="text-slate-400 text-sm leading-relaxed">
+                      Simulates a Payment Gateway Database connection pool exhaustion. <strong>Correlates 3-4 checkout customer tickets.</strong>
                     </p>
                   </div>
 
@@ -838,11 +1206,13 @@ export default function App() {
                     }`}
                   >
                     <div className="flex items-center gap-2 mb-1.5">
-                      <span className="text-lg">🛡️</span>
+                      <svg className="h-5 w-5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                      </svg>
                       <h3 className="font-semibold text-white text-sm">OAuth Gateway Failure</h3>
                     </div>
-                    <p className="text-slate-400 text-xs leading-relaxed">
-                      Simulates an invalid API Webhook signature verification error. <strong>Correlates 1 API webhook customer ticket.</strong>
+                    <p className="text-slate-400 text-sm leading-relaxed">
+                      Simulates an invalid API Webhook signature verification error. <strong>Correlates 3 API webhook customer tickets.</strong>
                     </p>
                   </div>
                 </div>
@@ -851,10 +1221,10 @@ export default function App() {
               {/* Simulation active status logs */}
               {simulationLogs.length > 0 && (
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Execution Pipeline Console</label>
+                  <label className="text-sm font-semibold text-slate-400 uppercase tracking-wider">Execution Pipeline Console</label>
                   <div className="h-44 rounded-lg bg-black/60 border border-slate-900 font-mono text-[11px] p-4 overflow-y-auto leading-relaxed text-emerald-400">
                     {simulationLogs.map((logStr, i) => (
-                      <div key={i} className="cursor-blink">{logStr}</div>
+                      <div key={i} className={i === simulationLogs.length - 1 ? "cursor-blink" : ""}>{logStr}</div>
                     ))}
                     <div ref={terminalEndRef}></div>
                   </div>
@@ -864,7 +1234,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={isSimulating}
-                className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-violet-600 to-indigo-600 text-white font-bold py-3.5 px-4 rounded-xl hover:from-violet-500 hover:to-indigo-500 transition-all shadow-lg disabled:opacity-50"
+                className="w-full flex items-center justify-center gap-2 bg-linear-to-r from-violet-600 to-indigo-600 text-white font-bold py-3.5 px-4 rounded-xl hover:from-violet-500 hover:to-indigo-500 transition-all shadow-lg disabled:opacity-50"
               >
                 {isSimulating ? (
                   <>
@@ -893,7 +1263,7 @@ export default function App() {
         <>
           {/* Main Top Nav Header */}
           <header className="glass-panel sticky top-0 z-50 mb-8 border-b border-slate-900 bg-slate-950/80 backdrop-blur-md">
-            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 h-16 flex justify-between items-center">
+            <div className="mx-auto max-w-none px-4 sm:px-8 lg:px-12 h-16 flex justify-between items-center">
               {/* Logo / Left */}
               <div className="flex items-center gap-3">
                 <span className="p-2 rounded-lg bg-indigo-500/10 text-indigo-400">
@@ -903,17 +1273,17 @@ export default function App() {
                 </span>
                 <div>
                   <h1 className="text-sm font-bold text-white tracking-wide leading-none">Incident Bridge</h1>
-                  <span className="text-[10px] text-slate-500 uppercase tracking-widest">Coordinated Control Center</span>
+                  <span className="text-sm text-slate-500 uppercase tracking-widest">Coordinated Control Center</span>
                 </div>
                 
                 {/* Active alert status badge */}
                 {activeIncident ? (
-                  <span className="ml-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-400/10 text-red-300 border border-red-500/15 animate-pulse">
+                  <span className="ml-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-semibold bg-red-400/10 text-red-300 border border-red-500/15 animate-pulse">
                     <span className="h-1.5 w-1.5 rounded-full bg-red-400"></span>
                     ACTIVE {activeIncident.id}
                   </span>
                 ) : (
-                  <span className="ml-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-400/10 text-emerald-300 border border-emerald-500/15">
+                  <span className="ml-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-semibold bg-emerald-400/10 text-emerald-300 border border-emerald-500/15">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
                     SYSTEM HEALTHY
                   </span>
@@ -924,23 +1294,23 @@ export default function App() {
               <div className="flex gap-1.5 bg-slate-900/60 p-1 rounded-xl border border-slate-800">
                 <button
                   onClick={() => setActiveTab('sre')}
-                  className={`px-4 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition-all ${
+                  className={`px-4 py-1.5 rounded-lg text-sm font-semibold tracking-wide transition-all ${
                     activeTab === 'sre'
                       ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-500/10 shadow-sm'
                       : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                 >
-                  🚀 SRE Center
+                  SRE Center
                 </button>
                 <button
                   onClick={() => setActiveTab('support')}
-                  className={`px-4 py-1.5 rounded-lg text-xs font-semibold tracking-wide transition-all ${
+                  className={`px-4 py-1.5 rounded-lg text-sm font-semibold tracking-wide transition-all ${
                     activeTab === 'support'
                       ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-500/10 shadow-sm'
                       : 'text-slate-400 hover:text-white border border-transparent'
                   }`}
                 >
-                  🛡️ Support Hub
+                  Support Hub
                 </button>
               </div>
 
@@ -949,7 +1319,7 @@ export default function App() {
                 <button
                   onClick={handleResetPortal}
                   disabled={isResetting}
-                  className="hidden md:inline-flex text-xs px-3 py-1.5 rounded-lg border border-red-500/20 bg-red-500/5 text-red-400 hover:border-red-500/40 hover:text-red-300 transition-all gap-1.5 items-center disabled:opacity-50"
+                  className="hidden md:inline-flex text-sm px-3 py-1.5 rounded-lg border border-red-500/20 bg-red-500/5 text-red-400 hover:border-red-500/40 hover:text-red-300 transition-all gap-1.5 items-center disabled:opacity-50"
                   title="Wipe current incident & Zendesk test tickets"
                 >
                   {isResetting ? (
@@ -971,8 +1341,8 @@ export default function App() {
                 </button>
 
                 <button
-                  onClick={() => setScreen('simulator')}
-                  className="hidden md:inline-flex text-xs px-3 py-1.5 rounded-lg border border-slate-800 bg-slate-900/20 text-slate-400 hover:border-slate-700 hover:text-white transition-all"
+                  onClick={() => window.location.hash = '#/simulator'}
+                  className="hidden md:inline-flex text-sm px-3 py-1.5 rounded-lg border border-slate-800 bg-slate-900/20 text-slate-400 hover:border-slate-700 hover:text-white transition-all"
                 >
                   Change Scenario
                 </button>
@@ -981,8 +1351,8 @@ export default function App() {
                   <div className="flex items-center gap-2.5 pl-3 border-l border-slate-900">
                     <img className="h-8 w-8 rounded-full border border-slate-800" src={user.photoURL} alt={user.displayName} />
                     <div className="hidden lg:block text-left">
-                      <p className="text-xs font-bold text-white leading-tight">{user.displayName}</p>
-                      <p className="text-[10px] text-slate-500 truncate max-w-32 leading-none">{user.email}</p>
+                      <p className="text-sm font-bold text-white leading-tight">{user.displayName}</p>
+                      <p className="text-sm text-slate-500 truncate max-w-32 leading-none">{user.email}</p>
                     </div>
                     <button
                       onClick={handleSignOut}
@@ -999,9 +1369,9 @@ export default function App() {
             </div>
           </header>
 
-          <main className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 fade-in-up">
+          <main className="mx-auto max-w-none px-4 sm:px-8 lg:px-12 fade-in-up">
             {dashboardLoading && (
-              <div className="mb-4 bg-indigo-500/5 border border-indigo-500/10 text-indigo-300 text-xs px-4 py-2.5 rounded-lg flex items-center gap-2 text-left animate-pulse">
+              <div className="mb-4 bg-indigo-500/5 border border-indigo-500/10 text-indigo-300 text-sm px-4 py-2.5 rounded-lg flex items-center gap-2 text-left animate-pulse">
                 <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
@@ -1018,527 +1388,235 @@ export default function App() {
                 <h3 className="text-lg font-bold text-white">No active incidents</h3>
                 <p className="text-slate-400 text-sm mt-1 mb-6">Go back to the simulation panel to trigger an incident.</p>
                 <button
-                  onClick={() => setScreen('simulator')}
-                  className="bg-indigo-600 text-white text-xs font-semibold py-2.5 px-4 rounded-lg hover:bg-indigo-500 transition-all"
+                  onClick={() => window.location.hash = '#/simulator'}
+                  className="bg-indigo-600 text-white text-sm font-semibold py-2.5 px-4 rounded-lg hover:bg-indigo-500 transition-all"
                 >
                   Go to Simulator
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-                {/* Left side details sidebar (4 cols) */}
-                <section className="lg:col-span-4 space-y-6">
-                  <div className="glass-panel rounded-2xl p-5 space-y-4">
-                    <h2 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">Dynatrace Telemetry</h2>
-                    
-                    <div className="space-y-1">
-                      <label className="text-[10px] text-slate-500 block uppercase">Incident ID</label>
-                      <p className="font-mono text-sm font-bold text-white">{activeIncident.id}</p>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] text-slate-500 block uppercase">Outage Problem</label>
-                      <p className="text-sm font-bold text-slate-200">{activeIncident.dynatraceContext?.ProblemTitle || 'Payment Gateway Failure'}</p>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] text-slate-500 block uppercase">Impacted Entity</label>
-                      <p className="text-sm font-semibold font-mono text-indigo-400">{activeIncident.dynatraceContext?.ImpactedEntity || 'checkout-svc'}</p>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] text-slate-500 block uppercase">Severity / Impact</label>
-                      <span className="inline-flex px-2 py-0.5 text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 rounded">
-                        {activeIncident.dynatraceContext?.ImpactLevel || 'SEV-1'}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] text-slate-500 block uppercase">Current Phase</label>
-                      <span className={`inline-flex px-2 py-0.5 text-[10px] font-bold rounded ${
-                        activeIncident.state === 'EVALUATING'
-                          ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20'
-                          : activeIncident.state === 'PENDING_APPROVAL'
-                          ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20'
-                          : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                      }`}>
-                        {activeIncident.state}
-                      </span>
-                    </div>
-
-                    <div className="border-t border-slate-900 pt-3 text-[11px] text-slate-500 flex justify-between items-center">
-                      <span>Detection Time:</span>
-                      <span className="font-mono">{new Date(activeIncident.createdAt?._seconds ? activeIncident.createdAt._seconds * 1000 : Date.now()).toLocaleTimeString()}</span>
-                    </div>
-                  </div>
-
-                  {/* Dynatrace Live DQL Panel */}
-                  <div className="glass-panel rounded-2xl p-5 space-y-3">
-                    <h3 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">Dynatrace DQL Explorer</h3>
-                    <p className="text-slate-400 text-[11px] leading-relaxed">
-                      Run live or simulated Dynatrace Query Language commands directly through the MCP server.
-                    </p>
-                    
-                    <form onSubmit={handleDqlSubmit} className="space-y-3">
-                      <textarea
-                        rows={2}
-                        value={dqlQuery}
-                        onChange={e => setDqlQuery(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg bg-black/40 border border-slate-800 text-[11px] font-mono text-emerald-400 placeholder-slate-700 focus:outline-none focus:border-indigo-500 transition-all leading-normal"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isDqlExecuting}
-                        className="w-full bg-slate-900 border border-slate-800 hover:border-slate-700 text-white font-semibold py-1.5 px-3 rounded-lg text-xs transition-all disabled:opacity-50"
-                      >
-                        {isDqlExecuting ? 'Executing Query...' : 'Execute DQL via MCP'}
-                      </button>
-                    </form>
-
-                    {dqlResults && (
-                      <div className="mt-3 bg-black/40 border border-slate-900 rounded-lg p-3 space-y-2 text-[10px] leading-relaxed text-left text-slate-300">
-                        <h4 className="font-semibold text-emerald-400">Gemini SRE Insight</h4>
-                        <p className="italic text-slate-400">{dqlExplanation || 'Analyzing...'}</p>
-                        <details>
-                          <summary className="cursor-pointer text-slate-500 text-[9px] hover:text-slate-300 select-none">View Raw DQL Payload</summary>
-                          <pre className="mt-1 bg-black/60 p-2 rounded text-[8px] font-mono overflow-auto max-h-32 text-emerald-500">{JSON.stringify(dqlResults, null, 2)}</pre>
-                        </details>
-                      </div>
-                    )}
-                  </div>
-                </section>
-
-                {/* Right side tab-specific panel (8 cols) */}
-                <section className="lg:col-span-8 space-y-6">
-                  
-                  {/* TAB 1: SRE CHANNEL & STATUS DISPATCH */}
-                  {activeTab === 'sre' && (
-                    <div className="space-y-6">
-                      
-                      {/* Slack simulated view */}
-                      <div className="glass-panel rounded-2xl overflow-hidden border border-slate-900">
-                        {/* Slack header */}
-                        <div className="bg-[#121016] border-b border-[#221f28] h-12 px-4 flex items-center gap-2">
-                          <span className="font-bold text-white text-sm">#incidents</span>
-                          <span className="text-[10px] text-slate-500">| Alerts Sandbox</span>
-                        </div>
-
-                        {/* Slack body */}
-                        <div className="p-5 bg-[#1a1d21] min-h-[160px] text-slate-300 text-sm space-y-4">
-                          <div className="flex gap-3">
-                            <div className="h-9 w-9 rounded bg-[#e01e5a] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                              🤖
-                            </div>
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2">
-                                <span className="font-extrabold text-white text-xs">Incident Bridge Bot</span>
-                                <span className="bg-slate-800 text-slate-400 text-[9px] px-1 rounded font-bold">APP</span>
-                                <span className="text-slate-500 text-[10px]">Just Now</span>
-                              </div>
-                              
-                              <div className="text-xs text-slate-200 leading-normal bg-black/25 border border-slate-900 p-3 rounded-lg space-y-2">
-                                <p className="font-bold text-amber-400">⚠️ Observability Outage Triage Alert: {activeIncident.id}</p>
-                                <p><strong>Problem Description:</strong> {activeIncident.dynatraceContext?.ProblemTitle || 'Failing payment-service logs'}</p>
-                                <p><strong>Probable Cause (AI):</strong> {activeIncident.triageResult?.probableCause || 'Triage Scan Scanning...'}</p>
-                                <p><strong>Zendesk Tickets Found:</strong> <span className="bg-indigo-500/25 px-1.5 py-0.5 rounded text-indigo-300 font-bold font-mono">{activeIncident.triageResult?.relatedTicketsCount || 0} customer tickets</span></p>
-                                {activeIncident.triageResult?.totalImpactedArr > 0 && (
-                                  <p className="text-rose-400 font-extrabold flex items-center gap-1">
-                                    <span className="h-2 w-2 rounded-full bg-rose-500 animate-ping inline-block" />
-                                    🚨 Business Exposure: ${activeIncident.triageResult.totalImpactedArr.toLocaleString()} ARR ({activeIncident.triageResult.proactiveCandidates?.length || 0} silent sufferers detected)
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Slack bottom action */}
-                        {activeIncident.state === 'EVALUATING' ? (
-                          <div className="bg-[#1a1d21] p-4 border-t border-[#221f28] flex justify-end">
-                            <button
-                              onClick={handleDeclareIncident}
-                              disabled={isDeclaring}
-                              className="bg-[#e01e5a] hover:bg-[#c91850] text-white font-bold py-2 px-4 rounded text-xs transition-all flex items-center gap-2"
-                            >
-                              {isDeclaring ? (
-                                <>
-                                  <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
-                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-                                  </svg>
-                                  Declaring & Generating Comms...
-                                </>
-                              ) : (
-                                <>
-                                  Declare Incident & Draft Comms
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="bg-[#1a1d21] p-4 border-t border-[#221f28] text-xs text-slate-400 italic">
-                            ✅ Incident declared. SRE Alert has finalized and shifted to communication approval phase.
-                          </div>
-                        )}
-                      </div>
-
-                      {/* COGNITIVE TRIAGE DIAGNOSTIC TERMINAL */}
-                      <div className="glass-panel p-5 rounded-2xl border border-slate-900 bg-black/40 space-y-3">
-                        <div className="flex justify-between items-center pb-2 border-b border-slate-800">
-                          <div className="flex items-center gap-2">
-                            <div className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span className="text-xs font-mono font-bold text-emerald-400">COGNITIVE TRIAGE CONSOLE // SRE_AGENT_v2.5</span>
-                          </div>
-                          <span className="text-[10px] font-mono text-slate-500">GRID: GRAIL_GRAVITY_SYNC</span>
-                        </div>
-                        
-                        <div className="bg-black/90 rounded-xl p-4 font-mono text-xs text-emerald-500 border border-slate-900 h-52 overflow-y-auto space-y-1.5 scrollbar-thin scrollbar-thumb-emerald-900/40">
-                          {activeIncident.triageLogs && activeIncident.triageLogs.length > 0 ? (
-                            <>
-                              {activeIncident.triageLogs.map((log: string, idx: number) => (
-                                <div key={idx} className="leading-relaxed whitespace-pre-wrap">
-                                  {log}
-                                </div>
-                              ))}
-                              {activeIncident.state === 'EVALUATING' && (
-                                <div className="text-emerald-400 animate-pulse inline-block">▋</div>
-                              )}
-                            </>
-                          ) : (
-                            <div className="space-y-1">
-                              <div className="text-slate-500">[00:00] ⚙️ Initializing SRE workspace environments...</div>
-                              <div className="text-slate-500">[00:01] 📡 Syncing with Dynatrace Problem API hooks...</div>
-                              <div className="text-emerald-400 animate-pulse">▋ Scanning Grail log streams... invoking Model Context Protocol...</div>
-                            </div>
-                          )}
-                          <div ref={sreTerminalEndRef} />
-                        </div>
-                      </div>
-
-                      {/* REAL-TIME BUSINESS EXPOSURE RADAR */}
-                      <div className="glass-panel p-6 rounded-2xl border border-slate-900 space-y-6">
-                        <div className="flex justify-between items-center pb-3 border-b border-slate-950">
-                          <div className="space-y-0.5">
-                            <h3 className="text-sm font-bold text-white">💼 Real-Time Business Exposure Radar</h3>
-                            <p className="text-[10px] text-slate-500">AI-computed business metrics cross-referencing Zendesk SLA tiers with live Grail error exceptions.</p>
-                          </div>
-                          <div className="text-right">
-                            <span className="text-[9px] font-mono uppercase bg-rose-500/10 text-rose-400 border border-rose-500/20 px-2 py-0.5 rounded font-extrabold tracking-wider">
-                              CRITICAL OUTAGE IMPACT
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Metrics Grid */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                          {/* Total Impacted ARR Display */}
-                          <div className="p-4 bg-rose-950/15 border border-rose-900/25 rounded-xl text-center flex flex-col justify-center space-y-1 relative overflow-hidden group">
-                            <div className="absolute top-0 right-0 h-20 w-20 bg-rose-500/5 rounded-full blur-xl group-hover:bg-rose-500/10 transition-all duration-300" />
-                            <span className="text-[10px] font-bold text-rose-400 uppercase tracking-wider">Total Impacted ARR</span>
-                            <span className="text-3xl font-extrabold text-rose-500 font-mono tracking-tight drop-shadow-[0_0_10px_rgba(239,68,68,0.25)]">
-                              ${(activeIncident.triageResult?.totalImpactedArr || 0).toLocaleString()}
-                            </span>
-                            <div className="w-full bg-slate-950 rounded-full h-1.5 mt-2 overflow-hidden">
-                              <div className="bg-gradient-to-r from-rose-600 to-amber-500 h-1.5 rounded-full animate-pulse" style={{ width: activeIncident.triageResult?.totalImpactedArr ? '75%' : '0%' }}></div>
-                            </div>
-                            <span className="text-[9px] text-slate-500 mt-1">Contract value currently under technical error conditions</span>
-                          </div>
-
-                          {/* Complainants Display */}
-                          <div className="p-4 bg-black/20 border border-slate-900 rounded-xl text-center flex flex-col justify-center space-y-1">
-                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Active Complaints (Zendesk)</span>
-                            <span className="text-3xl font-extrabold text-amber-500 font-mono tracking-tight">
-                              {activeIncident.triageResult?.activeComplainants?.length || 0}
-                            </span>
-                            <span className="text-[9px] text-slate-500 mt-2">Accounts filing tickets for this specific incident</span>
-                          </div>
-
-                          {/* Proactive Candidates Display */}
-                          <div className="p-4 bg-emerald-950/10 border border-emerald-900/15 rounded-xl text-center flex flex-col justify-center space-y-1 relative overflow-hidden group">
-                            <div className="absolute top-0 right-0 h-20 w-20 bg-emerald-500/5 rounded-full blur-xl group-hover:bg-emerald-500/10 transition-all duration-300" />
-                            <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Silent Sufferers (Proactive)</span>
-                            <span className="text-3xl font-extrabold text-emerald-500 font-mono tracking-tight drop-shadow-[0_0_10px_rgba(16,185,129,0.25)]">
-                              {activeIncident.triageResult?.proactiveCandidates?.length || 0}
-                            </span>
-                            <span className="text-[9px] text-slate-500 mt-2">Active exceptions logged, zero support tickets opened</span>
-                          </div>
-                        </div>
-
-                        {/* Dual Directory List Views */}
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
-                          
-                          {/* Active Complainants */}
-                          <div className="space-y-3">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">🔴 ACTIVE COMPLAINANTS ({activeIncident.triageResult?.activeComplainants?.length || 0})</span>
-                            </div>
-                            <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                              {activeIncident.triageResult?.activeComplainants && activeIncident.triageResult.activeComplainants.length > 0 ? (
-                                activeIncident.triageResult.activeComplainants.map((comp: any) => (
-                                  <div key={comp.id} className="p-3 bg-black/20 border border-slate-900 rounded-xl flex justify-between items-center hover:border-slate-800 transition-all">
-                                    <div className="space-y-0.5">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="text-xs font-bold text-white">{comp.name}</span>
-                                        <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded uppercase tracking-wide ${
-                                          comp.tier.includes('VIP') ? 'bg-purple-500/10 text-purple-400 border border-purple-500/25' : 'bg-blue-500/10 text-blue-400 border border-blue-500/25'
-                                        }`}>
-                                          {comp.tier}
-                                        </span>
-                                      </div>
-                                      <p className="text-[9px] text-slate-500 font-mono">${comp.arr.toLocaleString()} ARR • {comp.ticketsCount} open incident ticket(s)</p>
-                                    </div>
-                                    <span className="text-slate-500 text-xs">💬 File Linked</span>
-                                  </div>
-                                ))
-                              ) : (
-                                <div className="p-4 rounded-xl border border-dashed border-slate-900 text-center text-slate-500 text-xs">
-                                  No active complainants resolved yet.
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Proactive Candidates */}
-                          <div className="space-y-3">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">🟢 PROACTIVE CANDIDATES ({activeIncident.triageResult?.proactiveCandidates?.length || 0})</span>
-                            </div>
-                            <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                              {activeIncident.triageResult?.proactiveCandidates && activeIncident.triageResult.proactiveCandidates.length > 0 ? (
-                                activeIncident.triageResult.proactiveCandidates.map((cand: any) => {
-                                  const isNotified = notifiedMerchants.includes(cand.id);
-                                  return (
-                                    <div key={cand.id} className="p-3 bg-black/25 border border-emerald-950/20 rounded-xl flex justify-between items-center hover:border-emerald-900/30 transition-all">
-                                      <div className="space-y-0.5">
-                                        <div className="flex items-center gap-1.5">
-                                          <span className="text-xs font-bold text-white">{cand.name}</span>
-                                          <span className="text-[8px] font-extrabold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 px-1.5 py-0.5 rounded uppercase tracking-wide">
-                                            {cand.tier}
-                                          </span>
-                                        </div>
-                                        <p className="text-[9px] text-slate-500 font-mono">${cand.arr.toLocaleString()} ARR • Exception loop logged at {cand.lastErrorLogged}</p>
-                                      </div>
-                                      
-                                      <button
-                                        onClick={() => {
-                                          setNotifiedMerchants(prev => [...prev, cand.id]);
-                                          alert(`📢 Alert dispatched to Account Owner for ${cand.name} (${cand.owner})! Owner will proactively sync with customer.`);
-                                        }}
-                                        disabled={isNotified}
-                                        className={`py-1.5 px-3 rounded-lg text-[10px] font-bold transition-all ${
-                                          isNotified 
-                                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 cursor-default' 
-                                            : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow shadow-emerald-700/50'
-                                        }`}
-                                      >
-                                        {isNotified ? '✅ Alert Sent' : '📢 Notify Account Owner'}
-                                      </button>
-                                    </div>
-                                  );
-                                })
-                              ) : (
-                                <div className="p-4 rounded-xl border border-dashed border-slate-900 text-center text-slate-500 text-xs">
-                                  No silent sufferers discovered yet.
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                        </div>
-                      </div>
-
-                      {/* Status page briefing draft */}
-                      {activeIncident.drafts && (
-                        <div className="glass-panel rounded-2xl p-6 space-y-4">
-                          <div className="flex justify-between items-center pb-3 border-b border-slate-900">
-                            <div className="space-y-0.5">
-                              <h3 className="text-sm font-bold text-white">Public Status Page Briefing</h3>
-                              <p className="text-[10px] text-slate-500">AI drafted communication ready for status page publication.</p>
-                            </div>
-                            
-                            {!statusPagePublished ? (
-                              <button
-                                onClick={() => setStatusPagePublished(true)}
-                                className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-all flex items-center gap-1.5 shadow"
-                              >
-                                🌐 Publish Status Update
-                              </button>
-                            ) : (
-                              <span className="inline-flex px-2 py-0.5 text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">
-                                Published Live 🌐
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="p-4 rounded-xl bg-black/20 border border-slate-900 max-h-60 overflow-y-auto leading-normal text-xs text-slate-300 whitespace-pre-wrap font-mono">
-                            {activeIncident.drafts.statusPage}
-                          </div>
-
-                          {statusPagePublished && (
-                            <div className="mt-4 p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-emerald-300 text-xs text-left">
-                              🎉 <strong>Live Status Page Updated!</strong> Incident communication is now streaming on the external status board. Customers have been notified.
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* TAB 2: SUPPORT TICKETS & ZENDESK PIPELINE */}
-                  {activeTab === 'support' && (
-                    <div className="space-y-6">
-                      
-                      {/* Zendesk MCP Control Pipeline */}
-                      <div className="glass-panel rounded-2xl p-6 space-y-4 border border-violet-500/10">
-                        <div className="space-y-0.5 pb-3 border-b border-slate-900">
-                          <h3 className="text-sm font-bold text-white">Zendesk MCP Operations Pipeline</h3>
-                          <p className="text-[10px] text-slate-500">Link child tickets and sync AI Suggested responses directly to Zendesk comments.</p>
-                        </div>
-
-                        {/* Pipeline visual stepper */}
-                        <div className="grid grid-cols-3 gap-3 text-center text-[10px] font-semibold tracking-wider">
-                          <div className={`p-2.5 rounded-lg border ${
-                            zendeskStep === 1 
-                              ? 'border-violet-500 bg-violet-500/5 text-violet-300 font-bold' 
-                              : zendeskStep > 1 
-                              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-400' 
-                              : 'border-slate-900 bg-slate-950/20 text-slate-500'
-                          }`}>
-                            1. Create Problem Ticket
-                          </div>
-                          <div className={`p-2.5 rounded-lg border ${
-                            zendeskStep === 2 
-                              ? 'border-violet-500 bg-violet-500/5 text-violet-300 font-bold' 
-                              : zendeskStep > 2 
-                              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-400' 
-                              : 'border-slate-900 bg-slate-950/20 text-slate-500'
-                          }`}>
-                            2. Link Child Tickets
-                          </div>
-                          <div className={`p-2.5 rounded-lg border ${
-                            zendeskStep === 3 
-                              ? 'border-violet-500 bg-violet-500/5 text-violet-300 font-bold' 
-                              : zendeskStep > 3 
-                              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-400' 
-                              : 'border-slate-900 bg-slate-950/20 text-slate-500'
-                          }`}>
-                            3. Sync suggested replies
-                          </div>
-                        </div>
-
-                        {/* Pipeline console logs */}
-                        {zendeskLogs.length > 0 && (
-                          <div className="space-y-1">
-                            <label className="text-[9px] font-bold text-slate-500 block uppercase">REST API Logs</label>
-                            <div className="h-32 rounded-lg bg-black/60 border border-slate-900 font-mono text-[10px] p-3 overflow-y-auto leading-relaxed text-indigo-400">
-                              {zendeskLogs.map((logStr, i) => (
-                                <div key={i} className="cursor-blink">{logStr}</div>
-                              ))}
-                              <div ref={zendeskTerminalEndRef}></div>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Interactive trigger button */}
-                        {zendeskStep < 4 ? (
-                          <button
-                            onClick={runZendeskPipelineStep}
-                            disabled={isZendeskLoading || !activeIncident.drafts}
-                            className="w-full py-3 px-4 bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs rounded-xl shadow transition-all flex items-center justify-center gap-2 disabled:opacity-40"
-                          >
-                            {isZendeskLoading ? (
-                              <>
-                                <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
-                                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-                                </svg>
-                                Executing API payload...
-                              </>
-                            ) : !activeIncident.drafts ? (
-                              <span>⚠️ Declare SRE Incident first to unlock Support Comms generation</span>
-                            ) : (
-                              <>
-                                {zendeskStep === 1 && '🚀 Execute Step 1: Create Master Problem Ticket'}
-                                {zendeskStep === 2 && '🔗 Execute Step 2: Link Customer Tickets as Incidents'}
-                                {zendeskStep === 3 && '💬 Execute Step 3: Sync Suggested Replies to Tickets'}
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs text-center rounded-xl font-medium">
-                            🎉 <strong>Zendesk Pipeline Successfully Synced!</strong> Master ticket created, child incidents docked, and AI replies posted as private comments.
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Customer Tickets Found list */}
-                      <div className="space-y-4">
-                        <div className="flex justify-between items-center">
-                          <h3 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">AI-Correlated Customer Tickets ({activeIncident.triageResult?.relatedTicketsCount || 0})</h3>
-                          <span className="text-[10px] text-slate-500 font-medium">Triage scan determined strict context correlation</span>
-                        </div>
-
-                        {activeIncident.triageResult?.relatedTickets?.length > 0 ? (
-                          <div className="grid grid-cols-1 gap-4">
-                            {activeIncident.triageResult.relatedTickets.map((ticket: any) => (
-                              <div key={ticket.id} className="p-4 rounded-xl border border-slate-900 bg-slate-900/10 hover:border-slate-800 transition-all text-left space-y-3">
-                                <div className="flex justify-between items-start">
-                                  <div className="space-y-0.5">
-                                    <h4 className="text-xs font-bold text-white">#{ticket.id}: {ticket.subject}</h4>
-                                    <span className="inline-flex px-2 py-0.5 text-[9px] font-bold rounded-full bg-slate-800 text-slate-400">
-                                      Status: {ticket.status}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex flex-col items-end gap-1.5">
-                                    {/* Ticket tag linking status */}
-                                    {zendeskStep > 2 && zendeskMasterTicketId ? (
-                                      <span className="inline-flex px-2 py-0.5 text-[9px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">
-                                        Linked to Problem #{zendeskMasterTicketId}
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex px-2 py-0.5 text-[9px] font-bold bg-slate-900 text-slate-500 rounded">
-                                        Unlinked
-                                      </span>
-                                    )}
-
-                                    {isNotesSynced && (
-                                      <span className="inline-flex px-2 py-0.5 text-[9px] font-bold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 rounded">
-                                        Internal Comment Drafted 💬
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-
-                                <p className="text-slate-400 text-xs leading-relaxed line-clamp-3 italic">
-                                  "{ticket.description}"
-                                </p>
-
-                                {activeIncident.drafts?.zendeskReplies && (
-                                  <details className="pt-2 border-t border-slate-900">
-                                    <summary className="text-[10px] font-bold text-violet-400 hover:text-violet-300 cursor-pointer select-none">🔍 View Suggested Customer Answer</summary>
-                                    <div className="mt-2 p-3 bg-black/30 text-[10px] text-slate-300 rounded font-mono leading-relaxed max-h-36 overflow-y-auto whitespace-pre-wrap">
-                                      {activeIncident.drafts.zendeskReplies}
-                                    </div>
-                                  </details>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="text-center py-6 text-slate-500 text-xs italic">
-                            No related customer tickets detected for this incident yet.
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                </section>
-              </div>
+              activeTab === 'sre' ? (
+                <SreCenter
+                  activeIncident={activeIncident}
+                  token={token}
+                  isDeclaring={isDeclaring}
+                  handleDeclareIncident={handleDeclareIncident}
+                  statusPagePublished={statusPagePublished}
+                  setStatusPagePublished={setStatusPagePublished}
+                  fetchLatestIncident={fetchLatestIncident}
+                  authorizedRunbookTitle={authorizedRunbookTitle}
+                  isAuthorizingRunbook={isAuthorizingRunbook}
+                  setIsAuthorizingRunbook={setIsAuthorizingRunbook}
+                  runbookPasscode={runbookPasscode}
+                  setRunbookPasscode={setRunbookPasscode}
+                  runbookExecState={runbookExecState}
+                  setRunbookExecState={setRunbookExecState}
+                  runbookExecutionLogs={runbookExecutionLogs}
+                  setRunbookExecutionLogs={setRunbookExecutionLogs}
+                  dqlQuery={dqlQuery}
+                  setDqlQuery={setDqlQuery}
+                  isDqlExecuting={isDqlExecuting}
+                  setIsDqlExecuting={setIsDqlExecuting}
+                  dqlResults={dqlResults}
+                  setDqlResults={setDqlResults}
+                  dqlExplanation={dqlExplanation}
+                  setDqlExplanation={setDqlExplanation}
+                  handleDqlSubmit={handleDqlSubmit}
+                  sreTerminalEndRef={sreTerminalEndRef}
+                  showToast={showToast}
+                />
+              ) : (
+                <SupportHub
+                  activeIncident={activeIncident}
+                  token={token}
+                  zendeskStep={zendeskStep}
+                  setZendeskStep={setZendeskStep}
+                  isZendeskLoading={isZendeskLoading}
+                  setIsZendeskLoading={setIsZendeskLoading}
+                  zendeskLogs={zendeskLogs}
+                  setZendeskLogs={setZendeskLogs}
+                  zendeskMasterTicketId={zendeskMasterTicketId}
+                  setZendeskMasterTicketId={setZendeskMasterTicketId}
+                  isNotesSynced={isNotesSynced}
+                  setIsNotesSynced={setIsNotesSynced}
+                  notifiedMerchants={notifiedMerchants}
+                  setNotifiedMerchants={setNotifiedMerchants}
+                  loadingProactiveMerchants={loadingProactiveMerchants}
+                  setLoadingProactiveMerchants={setLoadingProactiveMerchants}
+                  zendeskTerminalEndRef={zendeskTerminalEndRef}
+                  runZendeskPipelineStep={runZendeskPipelineStep}
+                  handleCreateProactiveTicket={handleCreateProactiveTicket}
+                />
+              )
             )}
           </main>
         </>
+      )}
+
+      {/* HUMAN-IN-THE-LOOP REMEDIATION MODAL */}
+      {isAuthorizingRunbook && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="glass-panel w-full max-w-xl rounded-2xl border border-indigo-500/20 p-6 space-y-6 text-left shadow-2xl animate-fade-in-up">
+            <div className="flex justify-between items-start pb-3 border-b border-slate-900">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <span className="p-1 rounded bg-rose-500/10 text-rose-400">
+                    <svg className="h-4 w-4 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                  </span>
+                  Human-in-the-Loop SRE Authorization
+                </h3>
+                <p className="text-sm text-slate-500">Remediation actions require SRE certification before deployment to production environments.</p>
+              </div>
+              <button
+                disabled={runbookExecState === 'executing'}
+                onClick={() => setIsAuthorizingRunbook(null)}
+                className="text-slate-500 hover:text-white transition-all text-sm p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="p-4 bg-slate-950/50 rounded-xl border border-slate-900 space-y-3">
+                <div className="flex justify-between items-center">
+                  <span className="text-sm font-bold text-white leading-snug">{isAuthorizingRunbook.title}</span>
+                  <span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded border uppercase tracking-wider ${
+                    isAuthorizingRunbook.risk.toLowerCase() === 'low' 
+                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
+                      : isAuthorizingRunbook.risk.toLowerCase().startsWith('med') 
+                        ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' 
+                        : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                  }`}>
+                    Risk: {isAuthorizingRunbook.risk}
+                  </span>
+                </div>
+                <p className="text-sm text-slate-400 leading-relaxed">{isAuthorizingRunbook.description}</p>
+                
+                <div className="space-y-1">
+                  <label className="text-[8px] font-bold text-slate-500 uppercase tracking-widest block">Deployment Target</label>
+                  <code className="text-sm text-slate-300 font-mono bg-black/40 px-2 py-1 rounded block border border-slate-900/60 select-all overflow-scroll">
+                    {isAuthorizingRunbook.action}
+                  </code>
+                </div>
+              </div>
+
+              {runbookExecState === 'idle' ? (
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <label className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">Verify Safe Scope & Authorize</label>
+                    <div className="space-y-2.5">
+                      <label className="flex items-start gap-2 text-sm text-slate-300 select-none cursor-pointer">
+                        <input
+                          id="confirm-operator"
+                          type="checkbox"
+                          className="mt-0.5 rounded accent-indigo-600 cursor-pointer"
+                        />
+                        <span>I certify that I am a whitelisted operator and have matched Dynatrace log scope metrics.</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="confirm-passcode" className="text-[9px] font-extrabold text-slate-400 uppercase tracking-wider block">
+                      To deploy, type <span className="text-indigo-400 font-mono">CONFIRM</span> below
+                    </label>
+                    <input
+                      id="confirm-passcode"
+                      type="text"
+                      placeholder="Type CONFIRM in uppercase"
+                      value={runbookPasscode}
+                      onChange={(e) => setRunbookPasscode(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-black border border-slate-800 text-white placeholder-slate-700 font-mono focus:outline-none focus:border-indigo-500 transition-all uppercase"
+                    />
+                  </div>
+
+                  <div className="flex gap-2 justify-end pt-2">
+                    <button
+                      onClick={() => setIsAuthorizingRunbook(null)}
+                      className="px-3 py-1.5 text-sm text-slate-400 hover:text-white transition-all font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      disabled={runbookPasscode.trim() !== 'CONFIRM'}
+                      onClick={() => handleTriggerRunbookExecution(isAuthorizingRunbook)}
+                      className="px-4 py-1.5 text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg shadow transition-all disabled:opacity-30 disabled:cursor-not-allowed hover:scale-[1.01] active:scale-[0.99] flex items-center gap-1.5"
+                    >
+                      <svg className="h-4 w-4 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14H11V21L20 10H13z" />
+                      </svg>
+                      Deploy Runbook Option
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <label className="text-[8px] font-bold text-slate-500 uppercase tracking-widest block">Deployment Execution Output</label>
+                  <div className="bg-black/95 rounded-xl border border-slate-900 p-4 h-52 font-mono text-sm text-emerald-400 overflow-y-auto space-y-1.5 leading-relaxed">
+                    {runbookExecutionLogs.map((logStr, idx) => (
+                      <div key={idx} className={idx === runbookExecutionLogs.length - 1 && runbookExecState === 'executing' ? 'cursor-blink' : ''}>
+                        {logStr}
+                      </div>
+                    ))}
+                  </div>
+
+                  {runbookExecState === 'success' && (
+                    <div className="flex gap-2 justify-end">
+                      <button
+                        onClick={() => setIsAuthorizingRunbook(null)}
+                        className="px-4 py-2 text-sm font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg shadow transition-all flex items-center gap-1"
+                      >
+                        Close and Sync Workspace
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-[100] max-w-md animate-fade-in-up">
+          <div className={`glass-panel p-4 rounded-xl border flex items-start gap-3 shadow-2xl ${
+            toast.type === 'success' 
+              ? 'border-emerald-500/30 bg-emerald-950/40 text-emerald-200' 
+              : 'border-rose-500/30 bg-rose-950/40 text-rose-200'
+          }`}>
+            <span className={`p-1.5 rounded-lg shrink-0 ${
+              toast.type === 'success' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'
+            }`}>
+              {toast.type === 'success' ? (
+                <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              ) : (
+                <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              )}
+            </span>
+            <div className="space-y-1 flex-1 min-w-0">
+              <p className="text-sm font-semibold text-white">
+                {toast.type === 'success' ? 'Success' : 'Error'}
+              </p>
+              <p className="text-xs text-slate-300 leading-normal break-words">
+                {toast.message}
+              </p>
+            </div>
+            <button 
+              onClick={() => setToast(null)}
+              className="text-slate-400 hover:text-white transition-colors p-1"
+            >
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

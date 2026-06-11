@@ -1,6 +1,8 @@
 # 🧠 Multi-Agent Cognitive Architecture & MCP Integrations
 
-Incident Bridge utilizes a **Multi-Agent Cognitive System** coordinated by **Google Gemini** models and integrated via the **Model Context Protocol (MCP)**. This document outlines how these agents interact, query telemetry databases, process support tickets, and automate complex SRE resolution flows.
+Incident Bridge utilizes a **Multi-Agent Cognitive System** coordinated by **Google Gemini** models and integrated via the **Model Context Protocol (MCP)**. This system is designed as a **code-first Google Cloud Agent Builder runtime** deployed on **Google Cloud Run**, leveraging the native `@google/genai` SDK and real-time state synchronization with **Cloud Firestore**.
+
+This document outlines how these agents interact, query telemetry databases, process support tickets, and automate complex SRE resolution flows.
 
 ---
 
@@ -9,9 +11,9 @@ Incident Bridge utilizes a **Multi-Agent Cognitive System** coordinated by **Goo
 ```mermaid
 graph TD
     subgraph Cognitive Layer
-        Coordinator[Triage Coordinator Agent]
-        SRETriage[SRE Triage Agent]
-        Drafting[Drafting Agent]
+        Coordinator["Triage Coordinator (Orchestration Controller)"]
+        SRETriage["SRE Triage (Cognitive Diagnostic Agent)"]
+        Drafting["Drafting (Cognitive Communication Agent)"]
     end
 
     subgraph MCP Gateway Layer
@@ -38,28 +40,31 @@ graph TD
 
 ## 👥 Core Agent Roles & Responsibilities
 
-### 1. Triage Coordinator Agent
-* **Purpose**: Orchestrates the state lifecycle of an active incident in Firestore.
+### 1. Triage Coordinator (Deterministic Orchestration Controller)
+* **Code Implementation**: [src/agents/coordinator.ts](file:///Users/katieives/incident-bridge/src/agents/coordinator.ts) & [src/index.ts](file:///Users/katieives/incident-bridge/src/index.ts#L50-L208)
+* **Purpose**: Orchestrates the state lifecycle of an active incident in Firestore deterministically.
 * **Key Tasks**:
   * Receives incoming webhooks from Dynatrace alerting of live system failures.
   * Initiates the background fast-polling loops and registers the SRE Triage Agent.
   * Manages the transition from `EVALUATING` to `PENDING_APPROVAL` and registers communication drafts.
   * Handles the **5-minute auto-declaration failsafe** if real SREs are delayed or away from Slack.
 
-### 2. SRE Triage Agent
-* **Purpose**: Computes business impact exposure and aligns infrastructure logs with active customer feedback.
+### 2. SRE Triage Agent (Cognitive Diagnostic Agent & Automated Telemetry Sentry)
+* **Code Implementation**: [src/agents/triage.ts](file:///Users/katieives/incident-bridge/src/agents/triage.ts)
+* **Purpose**: Serves as an active, continuous **Automated Telemetry Sentry** scanning incoming telemetry query streams to instantly flag statistical anomalies and isolate early transactional failures before standard lagging alert thresholds are cleared, computing portfolio risk and aligning infra metrics with customer feedback.
 * **Key Tasks**:
-  * Formulates a specialized **Dynatrace Query Language (DQL)** query and executes it against Grail via the **Dynatrace MCP Server** (`execute-dql` tool) to find exact accounts failing.
+  * Proactively scans incoming logs and metrics via the **Dynatrace MCP Server** (`execute-dql` tool), executing specialized **Dynatrace Query Language (DQL)** queries against the **Grail data lakehouse** to detect early micro-anomalies (e.g., transaction drop-offs for specific merchants) before standard alerts trigger.
   * Downloads support tickets filed within the last 36 hours using the **Zendesk MCP Server** (`search_tickets_by_time` tool).
-  * Executes a semantic evaluation of support tickets via **Gemini 2.5 Flash** to isolate tickets strictly related to the payment/checkout or gateway domain, filtering out irrelevant noise.
+  * Executes a semantic evaluation of support tickets and computes dynamic real-time SLA breach countdowns and predictive financial impact models using **Gemini 2.5 Pro** to isolate related tickets and warn of imminent financial penalties before they occur.
   * Matches the log-ingested failing merchant IDs with ticket submitter tags:
     * **🔴 Active Complainants**: Accounts showing errors in Grail telemetry *and* who have opened a Zendesk support ticket.
     * **🟢 Silent Sufferers**: Accounts showing errors in Grail telemetry *but* who have not complained in Zendesk yet.
-  * Maps business details (tiers, ARR values, client contacts) to calculate total portfolio exposure (impacted ARR).
+  * Maps business details (tiers, ARR values, client contacts) to calculate total portfolio exposure (impacted ARR) and predicts future SLA breach penalties at the 15-minute and 30-minute marks.
   * Continuously publishes step-by-step logic events directly to `triageLogs` to render on the monospaced terminal.
 
-### 3. Drafting Agent
-* **Purpose**: Generates high-fidelity, synchronized communications across multiple notification channels.
+### 3. Drafting Agent (Cognitive Communication Agent)
+* **Code Implementation**: [src/agents/drafting.ts](file:///Users/katieives/incident-bridge/src/agents/drafting.ts)
+* **Purpose**: Generates high-fidelity, synchronized communications across multiple notification channels using advanced cognitive reasoning.
 * **Key Tasks**:
   * Utilizes **Gemini 2.5 Pro** to guarantee deep analytical reasoning, maintaining standard brand tones and formatting requirements.
   * Compiles:
@@ -77,7 +82,7 @@ Different models are mapped to specific agent pipelines to guarantee optimal per
 
 | Model | Assigned Agent | Justification |
 | :--- | :--- | :--- |
-| **`gemini-2.5-flash`** | **SRE Triage Agent** | **Low latency, high throughput**. Perfect for parsing large arrays of log JSON-RPC structures, running rapid ticket classifications, and generating 10-second polling console logs without causing UI lag. |
+| **`gemini-2.5-pro`** | **SRE Triage Agent** | **High reasoning, deep analytical calculations**. Powering our active, continuous **Blast Radius & SLA Breach Predictor**—executing real-time DQL query evaluations, running multi-merchant SLA penalty forecasting, and calculating dynamic countdown trends in the incident lifecyle. |
 | **`gemini-2.5-pro`** | **Drafting Agent** | **High reasoning, strict structure**. Ideal for drafting long-form synchronized text across diverse platforms, maintaining tone constraints, and rendering complex Slack block layout templates correctly. |
 
 ---

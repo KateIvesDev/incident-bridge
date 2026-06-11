@@ -65,13 +65,15 @@ router.post('/problem', verifyDynatraceWebhook, async (req, res) => {
     try {
       const slackResponse = await postSlackMessage(channelId, slackMessage);
       slackMessageTs = slackResponse.ts;
-      slackChannelId = channelId;
+      slackChannelId = slackResponse.channel;
     } catch (e) {
       console.error("Failed to post initial Slack message, verify SLACK_BOT_TOKEN and channel:", e);
     }
 
     // 2. Initialize State in Firestore as EVALUATING
-    await createIncident(incidentId, payload, { slackMessageTs, slackChannelId });
+    // Synchronize the Firestore createdAt time explicitly with the frontend's timeline
+    const createdAtOverrideMs = payload.StartTimeMs || undefined;
+    await createIncident(incidentId, payload, { slackMessageTs, slackChannelId, createdAtOverrideMs });
     
     res.status(200).send({ message: 'Webhook received, incident now EVALUATING' });
   } catch (error) {

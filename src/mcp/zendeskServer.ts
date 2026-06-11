@@ -1,7 +1,8 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import crypto from "crypto";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { searchTicketsByTime, lookupOrganizationAm } from "../services/zendesk";
+import { searchTicketsByTime, lookupOrganization } from "../services/zendesk";
 import { Request, Response } from "express";
 
 export const setupZendeskMcpServer = () => {
@@ -39,8 +40,8 @@ export const setupZendeskMcpServer = () => {
           },
         },
         {
-          name: "lookup_organization_am",
-          description: "Looks up Zendesk Organization details to find the Account Manager.",
+          name: "lookup_organization",
+          description: "Looks up Zendesk Organization details.",
           inputSchema: {
             type: "object",
             properties: {
@@ -77,10 +78,10 @@ export const setupZendeskMcpServer = () => {
       }
     }
 
-    if (request.params.name === "lookup_organization_am") {
+    if (request.params.name === "lookup_organization") {
       const { account_id } = request.params.arguments as any;
       try {
-        const orgInfo = await lookupOrganizationAm(account_id);
+        const orgInfo = await lookupOrganization(account_id);
         if (!orgInfo) {
           return {
             content: [{ type: "text", text: `No organization found for account_id: ${account_id}` }],
@@ -108,25 +109,29 @@ export const setupZendeskMcpServer = () => {
   return server;
 };
 
-// Global transport reference to handle incoming messages
-const transports = new Map<string, SSEServerTransport>();
+// Global singletons for server and transport
+let mcpServerInstance: Server | null = null;
+let mcpTransportInstance: StreamableHTTPServerTransport | null = null;
 
-export const handleMcpSse = async (req: Request, res: Response) => {
-  const server = setupZendeskMcpServer();
-  const transport = new SSEServerTransport("/mcp/zendesk/messages", res);
-  transports.set(transport.sessionId, transport);
-  console.log(`[MCP SSE] Connected session: ${transport.sessionId}`);
-  await server.connect(transport);
-};
-
-export const handleMcpMessage = async (req: Request, res: Response) => {
-  const sessionId = req.query.sessionId as string;
-  console.log(`[MCP POST] Received message for session: ${sessionId}, query:`, req.query);
-  const transport = transports.get(sessionId);
-  if (transport) {
-    await transport.handlePostMessage(req, res);
-  } else {
-    console.error(`[MCP POST] SSE connection not established for session: ${sessionId}`);
-    res.status(400).send("SSE connection not established");
+export const getZendeskMcpServerAndTransport = async () => {
+  if (mcpServerInstance && mcpTransportInstance) {
+    return { server: mcpServerInstance, transport: mcpTransportInstance };
   }
+
+  const server = setupZendeskMcpServer();
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => crypto.randomUUID(),
+  });
+
+  await server.connect(transport);
+  mcpServerInstance = server;
+  mcpTransportInstance = transport;
+
+  return { server, transport };
 };
+
+export const handleMcpRequest = async (req: Request, res: Response) => {
+  const { transport } = await getZendeskMcpServerAndTransport();
+  await transport.handleRequest(req, res, req.body);
+};
+

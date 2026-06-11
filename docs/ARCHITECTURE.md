@@ -1,6 +1,6 @@
 # 🏗️ Incident Bridge: Engineering Architecture Atlas
 
-This document outlines the technical design patterns, data models, state flows, and import boundaries of the **Incident Bridge** repository. It serves as an authoritative guide for both developers and AI engineering agents (such as Antigravity and Gemini) to maintain architectural integrity during feature modifications.
+This document outlines the technical design patterns, data models, state flows, and import boundaries of the **Incident Bridge** repository. It serves as an authoritative guide for both developers and AI agents to maintain architectural integrity during feature modifications.
 
 ---
 

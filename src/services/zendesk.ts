@@ -20,15 +20,6 @@ const getZendeskHeaders = () => {
 
 const MOCK_PAYMENT_TICKETS = [
   {
-    id: 92,
-    subject: 'Payment confirmations failing — critical impact to checkout',
-    description: "We're seeing a surge in failed payment confirmations starting around 2:45PM UTC. Our success rate dropped from 97% to around 58% in the last 20 minutes.",
-    created_at: new Date().toISOString(),
-    status: 'new',
-    tags: ['incident-test', 'merchant:shopstream'],
-    organization_id: 1001
-  },
-  {
     id: 93,
     subject: 'API returning errors but transactions still charging customers',
     description: "Our dev team flagged this about 15 minutes ago — we're calling the charge endpoint and getting back error responses, but our payment processor shows the transactions are actually going through.",
@@ -48,11 +39,11 @@ const MOCK_PAYMENT_TICKETS = [
   },
   {
     id: 95,
-    subject: 'Customers reporting trouble completing purchases',
-    description: "We've had a few customers message us saying they're having trouble checking out on our site this afternoon.",
+    subject: 'Password reset help',
+    description: "Hi, I need to reset my password, but I'm not getting the password reset emails. Can you help me?",
     created_at: new Date().toISOString(),
     status: 'new',
-    tags: ['incident-test', 'merchant:bloom'],
+    tags: ['incident-test', 'merchant:happyShopper'],
     organization_id: 1004
   },
   {
@@ -63,6 +54,15 @@ const MOCK_PAYMENT_TICKETS = [
     status: 'new',
     tags: ['incident-test', 'merchant:devshop'],
     organization_id: 1005
+  },
+  {
+    id: 97,
+    subject: 'Invoice question',
+    description: "I reviewed last month's billing and I'm noticing several discrepancies related to our merchant fees. There seems to be a typo since I am seeing 15% fee instead of 1.5% fee!",
+    created_at: new Date().toISOString(),
+    status: 'new',
+    tags: ['incident-test', 'merchant:newCommerce'],
+    organization_id: 1006
   }
 ];
 
@@ -102,6 +102,15 @@ const MOCK_GATEWAY_TICKETS = [
     status: 'new',
     tags: ['incident-test', 'merchant:devshop'],
     organization_id: 1005
+  },
+  {
+    id: 85,
+    subject: 'Billing question',
+    description: "I need some help understanding my last bill. The fees don't seem to be adding up.",
+    created_at: new Date().toISOString(),
+    status: 'new',
+    tags: ['incident-test', 'merchant:newCommerce'],
+    organization_id: 1007
   }
 ];
 
@@ -140,7 +149,7 @@ export const searchTicketsByTime = async (startTime: string, endTime: string) =>
   }
 };
 
-export const lookupOrganizationAm = async (accountId: string) => {
+export const lookupOrganization = async (accountId: string) => {
   try {
     const { baseUrl, headers } = getZendeskHeaders();
     
@@ -163,13 +172,17 @@ export const lookupOrganizationAm = async (accountId: string) => {
     return {
       id: org.id,
       name: org.name,
-      account_manager_email: org.organization_fields?.account_manager_email || "unknown@example.com",
+      arr: org.organization_fields?.arr,
+      tier: org.organization_fields?.account_tier,
+      account_manager_email: org.organization_fields.account_manager_email,
     };
   } catch (e: any) {
-    console.warn(`[Zendesk Service] Falling back to mock. lookupOrganizationAm failed: ${e.message}`);
+    console.warn(`[Zendesk Service] Falling back to mock. lookupOrganization failed: ${e.message}`);
     return {
       id: 1001,
       name: accountId,
+      arr: "425000",
+      tier: "Enterprise",
       account_manager_email: "mock-am@example.com"
     };
   }
@@ -183,7 +196,8 @@ export const createProblemTicket = async (subject: string, description: string) 
       ticket: {
         subject,
         comment: { body: description },
-        type: "problem"
+        type: "problem",
+        tags: ["problem-test"]
       }
     };
     const response = await fetch(url, {
@@ -198,6 +212,41 @@ export const createProblemTicket = async (subject: string, description: string) 
     return { id: data.ticket.id, subject: data.ticket.subject, isMock: false };
   } catch (e: any) {
     console.warn(`[Zendesk Service] Falling back to mock. createProblemTicket failed: ${e.message}`);
+    const mockId = Math.floor(Math.random() * 9000) + 1000;
+    return { id: mockId, subject, isMock: true };
+  }
+};
+
+export const createProactiveTicket = async (
+  merchantId: string,
+  ownerEmail: string,
+  subject: string,
+  description: string
+) => {
+  try {
+    const { baseUrl, headers } = getZendeskHeaders();
+    const url = `${baseUrl}/tickets.json`;
+    const payload = {
+      ticket: {
+        subject,
+        comment: { body: description, author_id: '13255767145623' },
+        requester: { email: ownerEmail },
+        type: "incident",
+        tags: ["incident-test", "proactive-ticket", `merchant:${merchantId}`]
+      }
+    };
+    const response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      throw new Error(`Zendesk API error: ${response.status}`);
+    }
+    const data = await response.json();
+    return { id: data.ticket.id, subject: data.ticket.subject, isMock: false };
+  } catch (e: any) {
+    console.warn(`[Zendesk Service] Falling back to mock. createProactiveTicket failed: ${e.message}`);
     const mockId = Math.floor(Math.random() * 9000) + 1000;
     return { id: mockId, subject, isMock: true };
   }
@@ -235,7 +284,8 @@ export const addInternalNote = async (ticketId: number, body: string) => {
       ticket: {
         comment: {
           body,
-          public: false
+          public: false,
+          author_id: '41105644878871'
         }
       }
     };
@@ -260,12 +310,7 @@ export const seedDemoTickets = async (simulationType: string) => {
     console.log(`[Zendesk Service] Active Zendesk credentials found. Seeding live tickets for "${simulationType}"...`);
     
     const ticketsToSeed = simulationType === 'gateway-outage' ? [
-      {
-        subject: 'Webhook delivery failures — signature verification mismatch',
-        comment: { body: 'Our servers are rejecting all webhook events from your system with a 403 Forbidden. The logs indicate signature validation failed.' },
-        requester: { email: 'george_omalley_shopstream@example.com' },
-        tags: ['incident-test', 'merchant:shopstream']
-      },
+
       {
         subject: 'API Gateway returning 403 signature verification errors',
         comment: { body: 'We updated our webhook handler and now every event from your gateway returns a signature verification error. Is there an outage?' },
@@ -286,12 +331,6 @@ export const seedDemoTickets = async (simulationType: string) => {
       }
     ] : [
       {
-        subject: 'Payment confirmations failing — critical impact to checkout',
-        comment: { body: "We're seeing a surge in failed payment confirmations starting around 2:45PM UTC. Our success rate dropped from 97% to around 58% in the last 20 minutes." },
-        requester: { email: 'george_omalley_shopstream@example.com' },
-        tags: ['incident-test', 'merchant:shopstream']
-      },
-      {
         subject: 'API returning errors but transactions still charging customers',
         comment: { body: "Our dev team flagged this about 15 minutes ago — we're calling the charge endpoint and getting back error responses, but our payment processor shows the transactions are actually going through." },
         requester: { email: 'alex_karev_retail@example.com' },
@@ -302,12 +341,6 @@ export const seedDemoTickets = async (simulationType: string) => {
         comment: { body: 'Everything was working until around 3pm. Now every payment attempt returns failed. We are losing sales in real time.' },
         requester: { email: 'richard_webber_nexcart@example.com' },
         tags: ['incident-test', 'merchant:nexcart']
-      },
-      {
-        subject: 'Customers reporting trouble completing purchases',
-        comment: { body: "We've had a few customers message us saying they're having trouble checking out on our site this afternoon." },
-        requester: { email: 'miranda_bailey_bloom@example.com' },
-        tags: ['incident-test', 'merchant:bloom']
       },
       {
         subject: 'Question about webhook signature verification',
@@ -340,10 +373,10 @@ export const seedDemoTickets = async (simulationType: string) => {
 export const cleanupDemoTickets = async () => {
   try {
     const { baseUrl, headers } = getZendeskHeaders();
-    console.log(`[Zendesk Service] Searching Zendesk for tickets with tag 'incident-test'...`);
+    console.log(`[Zendesk Service] Searching Zendesk for tickets with tags: incident-test, problem-test, proactive-ticket...`);
 
     const searchUrl = new URL(`${baseUrl}/search.json`);
-    searchUrl.searchParams.append("query", "type:ticket tags:incident-test");
+    searchUrl.searchParams.append("query", "type:ticket tags:incident-test  tags:problem-test tags:proactive-ticket");
 
     const searchRes = await fetch(searchUrl.toString(), { headers });
     if (!searchRes.ok) {

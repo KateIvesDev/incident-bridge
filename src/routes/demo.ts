@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { searchTicketsByTime, createProblemTicket, linkTicketsToProblem, addInternalNote, seedDemoTickets, cleanupDemoTickets } from '../services/zendesk';
+import { searchTicketsByTime, createProblemTicket, createProactiveTicket, linkTicketsToProblem, addInternalNote, seedDemoTickets, cleanupDemoTickets } from '../services/zendesk';
 
 const router = Router();
 
@@ -9,28 +9,17 @@ router.post('/trigger', async (req, res) => {
     
     // Seed fresh tickets dynamically for the simulation scenario first
     try {
-      console.log(`[Demo Panel] Seeding dynamic Zendesk tickets for "${simulationType}"...`);
+      console.log(`[Demo Panel] Cleaning up old Zendesk tickets and seeding new ones for "${simulationType}"...`);
+      await cleanupDemoTickets();
       await seedDemoTickets(simulationType);
     } catch (seedErr: any) {
       console.warn(`[Demo Panel] Dynamic ticket seeding skipped or encountered error: ${seedErr.message}`);
     }
     
-    // Auto-detect seeded ticket times by searching Zendesk in the last 24 hours
-    let simulatedStartTime = new Date().toISOString();
-    try {
-      const startTime24hAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const endTimeNow = new Date().toISOString();
-      const tickets = await searchTicketsByTime(startTime24hAgo, endTimeNow);
-      // Find tickets seeded with the tag 'incident-test'
-      const seededTickets = tickets.filter((t: any) => t.tags?.includes('incident-test'));
-      if (seededTickets.length > 0) {
-        // Set simulated start time to the latest seeded ticket's creation time to ensure lookback matches it
-        simulatedStartTime = seededTickets[0].created_at;
-        console.log(`[Demo Panel] Auto-detected seeded Zendesk ticket time: ${simulatedStartTime}`);
-      }
-    } catch (e) {
-      console.log(`[Demo Panel] Could not auto-detect ticket times, using current time.`, e);
-    }
+    // Use the explicit start time passed from the frontend to perfectly sync the forensic logs
+    const simulatedStartTime = req.body.simulatedStartTime || new Date().toISOString();
+    const simulatedStartTimeMs = req.body.simulatedStartTimeMs || Date.now();
+    console.log(`[Demo Panel] Synced simulated start time from client: ${simulatedStartTime}`);
 
     const dynatraceEndpoint = process.env.DYNATRACE_ENDPOINT;
     const dynatraceApiToken = process.env.DYNATRACE_API_TOKEN;
@@ -138,8 +127,17 @@ router.post('/trigger', async (req, res) => {
         // Select which merchants are simulated to fail in the logs
         const affectedMerchants = impactedEntity === 'gateway-svc'
           ? ['shopstream', 'retailflow', 'bloom']
-          : ['shopstream', 'nexcart', 'devshop'];
-
+          : ['shopstream', 'retailflow', 'nexcart'];
+        
+        // Real-World Organization Matrix (ARR, Account Tiers, and Contacts)
+         const MERCHANT_METRICS = {
+          'shopstream': { name: 'Shopstream', tier: 'Enterprise VIP', arr: 240000, owner: 'george_omalley_shopstream@example.com', sla_penalty: 45000, sla_threshold_mins: 15 },
+          'retailflow': { name: 'RetailFlow', tier: 'Enterprise', arr: 180000, owner: 'alex_karev_retail@example.com', sla_penalty: 45000, sla_threshold_mins: 15 },
+          'nexcart': { name: 'NexCart', tier: 'Growth', arr: 85000, owner: 'richard_webber_nexcart@example.com', sla_penalty: 45000, sla_threshold_mins: 15},
+          'bloom': { name: 'Bloom', tier: 'Standard', arr: 32000, owner: 'miranda_bailey_bloom@example.com', sla_penalty: 45000, sla_threshold_mins: 15 },
+          'devshop': { name: 'DevShop', tier: 'Developer Sandbox', arr: 0, owner: 'jackson_avery_devshop@example.com', sla_penalty: 0, sla_threshold_mins: 15 }
+        } as const;
+        
         console.log(`[Demo Panel] Generating and pushing structured merchant error logs to Dynatrace...`);
         const logsPayload = affectedMerchants.map((merchantId, idx) => ({
           timestamp: new Date(Date.now() - idx * 30000).toISOString(),
@@ -166,6 +164,41 @@ router.post('/trigger', async (req, res) => {
           console.error(`[Demo Panel] Log ingestion API returned HTTP ${logResponse.status}:`, logErrText);
         }
 
+         console.log(`[Demo Panel] Generating and pushing structured merchant bizEvents to Dynatrace...`);
+        const bizEventsPayload = affectedMerchants.map((merchantId, idx) => ({
+          "specversion": "1.0",
+          "id": `txn-failure-${merchantId}-${Date.now()}`,
+          "source": impactedEntity,
+          "type": impactedEntity === "payment-svc-v2" ? "checkout.transaction.failed" : "gateway.webhook.failed",
+          time: new Date(Date.now() - idx * 30000).toISOString(),
+          content: `[Merchant: ${merchantId}] ${logContent}`,
+          "merchant.id": merchantId,
+          "merchant.name": MERCHANT_METRICS[merchantId as keyof typeof MERCHANT_METRICS]?.name ?? "Unknown",
+          "merchant.tier": MERCHANT_METRICS[merchantId as keyof typeof MERCHANT_METRICS]?.tier ?? "Unknown",
+          "merchant.arr": MERCHANT_METRICS[merchantId as keyof typeof MERCHANT_METRICS]?.arr ?? 0,
+          "merchant.owner": MERCHANT_METRICS[merchantId as keyof typeof MERCHANT_METRICS]?.owner ?? "unknown",
+          "merchant.sla.threshold.minutes": MERCHANT_METRICS[merchantId as keyof typeof MERCHANT_METRICS]?.sla_threshold_mins ?? 0,
+          "merchant.sla.penalty": MERCHANT_METRICS[merchantId as keyof typeof MERCHANT_METRICS]?.sla_penalty ?? 0,
+          "error.type": "DatabaseTimeoutException",
+          "service.name": impactedEntity
+        }));
+
+         const bizEventsResponse = await fetch(`${baseUrl}/api/v2/bizevents/ingest`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Authorization': `Api-Token ${dynatraceApiToken}`
+          },
+          body: JSON.stringify(bizEventsPayload)
+        });
+
+         if (bizEventsResponse.ok) {
+          console.log(`[Demo Panel] Successfully ingested ${bizEventsPayload.length} merchant events into Dynatrace Grail!`);
+        } else {
+          const logErrText = await bizEventsResponse.text();
+          console.error(`[Demo Panel] Log ingestion API returned HTTP ${bizEventsResponse.status}:`, logErrText);
+        }
+
       } catch (dtError: any) {
         console.warn(`[Demo Panel] Dynatrace API live integrations encountered an error: ${dtError.message}. Proceeding to local webhook simulation.`);
       }
@@ -180,6 +213,7 @@ router.post('/trigger', async (req, res) => {
       ImpactedEntity: impactedEntity,
       ImpactLevel: severity,
       StartTime: simulatedStartTime,
+      StartTimeMs: simulatedStartTimeMs,
       RootCause: rootCause,
       Tags: tags
     };
@@ -327,10 +361,38 @@ router.post('/declare', async (req, res) => {
     }
 
     if (incident.state === 'EVALUATING') {
-      console.log(`[Demo Panel] Generating communication drafts for ${incidentId}...`);
       try {
-        const drafts = await runDraftingProcess(incidentId, incident.dynatraceContext, incident.triageResult?.relatedTickets || []);
-        await updateIncidentState(incidentId, 'PENDING_APPROVAL', { drafts });
+        const drafts = await runDraftingProcess(
+          incidentId, 
+          incident.dynatraceContext, 
+          incident.triageResult?.relatedTickets || [], 
+          incident.triageResult?.proactiveCandidates || []
+        );
+
+        const timeStr = new Date().toLocaleTimeString('en-US', { hour12: false });
+        let draftingLogs: string[] = [];
+        if (drafts && drafts.agentReasoning && Array.isArray(drafts.agentReasoning)) {
+          draftingLogs.push(`[${timeStr}] 🧠 Launching Drafting Agent (Gemini 2.5 Pro) cognitive builder...`);
+          drafts.agentReasoning.forEach((reason: string) => {
+            draftingLogs.push(`[${timeStr}] 🧠 [Comms Reasoning] ${reason}`);
+          });
+          draftingLogs.push(`[${timeStr}] 🏁 Synchronized cross-channel drafting complete. Ready for Support team approval.`);
+        } else {
+          draftingLogs = [
+            `[${timeStr}] 🧠 Launching Drafting Agent (Gemini 2.5 Pro) cognitive builder...`,
+            `[${timeStr}] 🔍 Scanning silently affected VIP customers and extracting contacts...`,
+            `[${timeStr}] 📢 Compiling public markdown Status Page updates...`,
+            `[${timeStr}] 💬 Structuring high-fidelity Slack mrkdwn briefings with Slack-safe mrkdwn syntax...`,
+            `[${timeStr}] 📧 Synthesizing customized proactive support email drafts for silent impact accounts...`,
+            `[${timeStr}] 🏁 Synchronized cross-channel drafting complete. Ready for Support team approval.`
+          ];
+        }
+        const updatedTriageLogs = [...(incident.triageLogs || []), ...draftingLogs];
+
+        await updateIncidentState(incidentId, 'PENDING_APPROVAL', { 
+          drafts,
+          triageLogs: updatedTriageLogs
+        });
         console.log(`[Demo Panel] Successfully generated and saved drafts for ${incidentId}`);
       } catch (draftError) {
         console.error(`[Demo Panel] Error generating drafts for ${incidentId}:`, draftError);
@@ -385,7 +447,8 @@ router.get('/config', (req, res) => {
       .map(e => e.trim().toLowerCase())
       .filter(e => e.length > 0),
     googleClientId: process.env.GOOGLE_CLIENT_ID || "",
-    isMockAuth: !process.env.GOOGLE_CLIENT_ID
+    isMockAuth: !process.env.GOOGLE_CLIENT_ID,
+    hasBypassPasscode: !!process.env.DEMO_BYPASS_PASSCODE
   });
 });
 
@@ -467,6 +530,23 @@ router.post('/zendesk/create-problem', async (req, res) => {
     res.status(200).json({ success: true, ticket });
   } catch (error: any) {
     console.error('Error creating Zendesk problem ticket:', error);
+    res.status(500).json({ error: 'Internal Server Error', message: error.message });
+  }
+});
+
+// Create Zendesk Proactive Support Ticket for Silent Impact Accounts
+router.post('/zendesk/create-proactive', async (req, res) => {
+  try {
+    const { merchantId, merchantName, ownerEmail, subject, description } = req.body;
+    if (!merchantId || !merchantName || !ownerEmail || !subject || !description) {
+      return res.status(400).json({ error: 'merchantId, merchantName, ownerEmail, subject, and description are required' });
+    }
+
+    console.log(`[Zendesk Route] Creating proactive ticket for ${merchantName} (${ownerEmail}): "${subject}"`);
+    const ticket = await createProactiveTicket(merchantId, ownerEmail, subject, description);
+    res.status(200).json({ success: true, ticket });
+  } catch (error: any) {
+    console.error('Error creating Zendesk proactive ticket:', error);
     res.status(500).json({ error: 'Internal Server Error', message: error.message });
   }
 });

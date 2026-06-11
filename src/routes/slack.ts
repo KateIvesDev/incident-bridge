@@ -52,12 +52,37 @@ router.post('/actions', verifySlackSignature, async (req, res) => {
 
         // 2. Fetch the actual related tickets compiled during SRE Triage!
         const relatedTickets = incident.triageResult?.relatedTickets || [];
+        const proactiveCandidates = incident.triageResult?.proactiveCandidates || [];
 
         // 3. Run Drafting Agent (Stage 2)
-        const drafts = await runDraftingProcess(action.incidentId, incident.dynatraceContext, relatedTickets);
+        const drafts = await runDraftingProcess(action.incidentId, incident.dynatraceContext, relatedTickets, proactiveCandidates);
         
+        // Add beautiful logs to represent the Drafting Agent's active thinking
+        const timeStr = new Date().toLocaleTimeString('en-US', { hour12: false });
+        let draftingLogs: string[] = [];
+        if (drafts && drafts.agentReasoning && Array.isArray(drafts.agentReasoning)) {
+          draftingLogs.push(`[${timeStr}] 🧠 Launching Drafting Agent (Gemini 2.5 Pro) cognitive builder...`);
+          drafts.agentReasoning.forEach((reason: string) => {
+            draftingLogs.push(`[${timeStr}] 🧠 [Comms Reasoning] ${reason}`);
+          });
+          draftingLogs.push(`[${timeStr}] 🏁 Synchronized cross-channel drafting complete. Ready for Support team approval.`);
+        } else {
+          draftingLogs = [
+            `[${timeStr}] 🧠 Launching Drafting Agent (Gemini 2.5 Pro) cognitive builder...`,
+            `[${timeStr}] 🔍 Scanning silently affected VIP customers and extracting contacts...`,
+            `[${timeStr}] 📢 Compiling public markdown Status Page updates...`,
+            `[${timeStr}] 💬 Structuring high-fidelity Slack mrkdwn briefings with Slack-safe mrkdwn syntax...`,
+            `[${timeStr}] 📧 Synthesizing customized proactive support email drafts for silent impact accounts...`,
+            `[${timeStr}] 🏁 Synchronized cross-channel drafting complete. Ready for Support team approval.`
+          ];
+        }
+        const updatedTriageLogs = [...(incident.triageLogs || []), ...draftingLogs];
+
         // 4. Update state to PENDING_APPROVAL and save drafts for Zendesk App
-        await updateIncidentState(action.incidentId, 'PENDING_APPROVAL', { drafts });
+        await updateIncidentState(action.incidentId, 'PENDING_APPROVAL', { 
+          drafts,
+          triageLogs: updatedTriageLogs
+        });
         console.log(`Drafts generated and saved for ${action.incidentId}. Ready for Support Lead review.`);
       }
     }

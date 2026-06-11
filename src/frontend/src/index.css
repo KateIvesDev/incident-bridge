@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 @layer base {
+  html, :root {
+    background-color: #020617; /* Slate-950 background directly at the root canvas layer */
+  }
+
   :root {
     --color-brand-primary: oklch(65% 0.2 250);
     --color-brand-secondary: oklch(60% 0.25 285);

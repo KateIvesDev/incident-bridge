@@ -24,7 +24,9 @@ router.post('/triage', async (req, res) => {
       }
 
       try {
-        const triageResult = await runTriageScan(incident.id, incident.dynatraceContext);
+        const createdAtTime = incident.createdAt ? (incident.createdAt as any).toDate().getTime() : Date.now();
+        const ageInMs = Date.now() - createdAtTime;
+        const triageResult = await runTriageScan(incident.id, incident.dynatraceContext, ageInMs, undefined, createdAtTime);
         
         // Save the latest triage result to Firestore
         await updateIncidentState(incident.id, incident.state, { triageResult });

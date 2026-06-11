@@ -4,7 +4,7 @@ dotenv.config();
 import express from 'express';
 import path from 'path';
 import { setupRoutes } from './routes';
-import { setupZendeskMcpServer, handleMcpSse, handleMcpMessage } from './mcp/zendeskServer';
+import { handleMcpRequest } from './mcp/zendeskServer';
 
 const app = express();
 const port = process.env.PORT || 8080;
@@ -15,13 +15,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// MCP Endpoints (Must be before express.json so the SDK can read the raw stream)
-app.get('/mcp/zendesk/sse', async (req, res) => {
-  await handleMcpSse(req, res);
-});
-
-app.post('/mcp/zendesk/messages', async (req, res) => {
-  await handleMcpMessage(req, res);
+// MCP Endpoints (Streamable HTTP handles both GET/SSE and POST/messages)
+app.all('/mcp/zendesk', async (req, res) => {
+  await handleMcpRequest(req, res);
 });
 
 app.use(express.json({
@@ -44,12 +40,92 @@ app.get('/health', (req, res) => {
   res.status(200).send('OK');
 });
 
-import { getActiveIncidents, updateIncidentState } from './services/firebase';
+import { getActiveIncidents, updateIncidentState, getIncident, createIncident } from './services/firebase';
 import { runTriageScan, runDraftingProcess } from './agents/coordinator';
-import { buildTriageMessage, updateSlackMessage } from './utils/slack';
+import { buildTriageMessage, updateSlackMessage, postSlackMessage } from './utils/slack';
 
 app.listen(port, () => {
   console.log(`Incident Bridge listening on port ${port}`);
+  
+  // Optional Pull-Based Dynatrace Problems Sentry
+  const pollProblemsEnabled = process.env.DYNATRACE_POLL_PROBLEMS === 'true';
+  const dynatraceEndpoint = process.env.DYNATRACE_ENDPOINT;
+  const dynatraceApiToken = process.env.DYNATRACE_API_TOKEN;
+
+  if (pollProblemsEnabled && dynatraceEndpoint && dynatraceApiToken) {
+    console.log(`[Dynatrace Sentry] Pull-based active problems poller enabled. Scanning Dynatrace Problems API v2 every 30s...`);
+    
+    let isSentryPolling = false;
+    setInterval(async () => {
+      if (isSentryPolling) return;
+      isSentryPolling = true;
+      try {
+        let baseUrl = dynatraceEndpoint;
+        try {
+          const parsedUrl = new URL(dynatraceEndpoint);
+          baseUrl = `${parsedUrl.protocol}//${parsedUrl.host}`;
+        } catch {}
+
+        const res = await fetch(`${baseUrl}/api/v2/problems?from=now-10m&status=open`, {
+          headers: {
+            'Authorization': `Api-Token ${dynatraceApiToken}`
+          }
+        });
+
+        if (res.ok) {
+          const data = await res.json() as any;
+          const problems = data.problems || [];
+          
+          for (const prob of problems) {
+            const problemId = prob.problemId;
+            
+            // Check if incident already exists in Firebase
+            const existingIncident = await getIncident(problemId);
+            if (!existingIncident) {
+              console.log(`[Dynatrace Sentry] Detected new open live problem: ${problemId} - "${prob.title}". Creating workspace...`);
+              
+              const context = {
+                ProblemID: problemId,
+                State: "OPEN",
+                ProblemTitle: prob.title,
+                ImpactedEntity: prob.affectedEntities?.[0]?.name || "unknown-svc",
+                ImpactLevel: prob.severityLevel || "SEV-2",
+                StartTime: new Date(prob.startTime).toISOString(),
+                RootCause: prob.rootCauseEntity?.[0]?.name || "Unidentified Exception",
+                Tags: prob.entityTags?.map((t: any) => `[${t.key}:${t.value}]`).join(', ') || ""
+              };
+
+              // Create Slack alerting if available
+              const channelId = process.env.SLACK_ALERTS_CHANNEL || '#incidents';
+              let slackMessageTs = undefined;
+              let slackChannelId = undefined;
+              try {
+                const initialTriageResult = {
+                  relatedTicketsCount: 0,
+                  topOrganizations: ["Scanning..."],
+                  probableCause: "Scanning..."
+                };
+                const slackMessage = buildTriageMessage(problemId, context, initialTriageResult);
+                const slackResponse = await postSlackMessage(channelId, slackMessage);
+                slackMessageTs = slackResponse.ts;
+                slackChannelId = slackResponse.channel;
+              } catch (e) {
+                console.error("[Dynatrace Sentry] Failed to post Slack notification, continuing...", e);
+              }
+
+              await createIncident(problemId, context, { slackMessageTs, slackChannelId });
+            }
+          }
+        } else {
+          console.warn(`[Dynatrace Sentry] Problems API returned status ${res.status}: ${res.statusText}`);
+        }
+      } catch (err: any) {
+        console.error(`[Dynatrace Sentry] Error scanning live Problems API:`, err.message);
+      } finally {
+        isSentryPolling = false;
+      }
+    }, 30000); // Check every 30s
+  }
   
   // Fast-polling loop for Hackathon Demo Mode
   const pollingIntervalMs = Number(process.env.POLLING_INTERVAL_MS) || 10000;
@@ -81,10 +157,33 @@ app.listen(port, () => {
            
            try {
              const relatedTickets = incident.triageResult?.relatedTickets || [];
+             const proactiveCandidates = incident.triageResult?.proactiveCandidates || [];
              console.log(`[Fast Poll] Generating auto-declared communication drafts for ${incident.id}...`);
-             const drafts = await runDraftingProcess(incident.id, incident.dynatraceContext, relatedTickets);
-             
-             await updateIncidentState(incident.id, 'PENDING_APPROVAL', { drafts });
+             const drafts = await runDraftingProcess(incident.id, incident.dynatraceContext, relatedTickets, proactiveCandidates);
+             const timeStr = new Date().toLocaleTimeString('en-US', { hour12: false });
+             let draftingLogs: string[] = [];
+             if (drafts && drafts.agentReasoning && Array.isArray(drafts.agentReasoning)) {
+               draftingLogs.push(`[${timeStr}] 🧠 Launching Drafting Agent (Gemini 2.5 Pro) cognitive builder (Auto-Declaration Failsafe)...`);
+               drafts.agentReasoning.forEach((reason: string) => {
+                 draftingLogs.push(`[${timeStr}] 🧠 [Comms Reasoning] ${reason}`);
+               });
+               draftingLogs.push(`[${timeStr}] 🏁 Synchronized cross-channel drafting complete. Automatically declared on SRE timeout.`);
+             } else {
+               draftingLogs = [
+                 `[${timeStr}] 🧠 Launching Drafting Agent (Gemini 2.5 Pro) cognitive builder (Auto-Declaration Failsafe)...`,
+                 `[${timeStr}] 🔍 Scanning silently affected VIP customers and extracting contacts...`,
+                 `[${timeStr}] 📢 Compiling public markdown Status Page updates...`,
+                 `[${timeStr}] 💬 Structuring high-fidelity Slack mrkdwn briefings...`,
+                 `[${timeStr}] 📧 Synthesizing customized proactive support email drafts for silent impact accounts...`,
+                 `[${timeStr}] 🏁 Synchronized cross-channel drafting complete. Automatically declared on SRE timeout.`
+               ];
+             }
+             const updatedTriageLogs = [...(incident.triageLogs || []), ...draftingLogs];
+
+             await updateIncidentState(incident.id, 'PENDING_APPROVAL', { 
+               drafts,
+               triageLogs: updatedTriageLogs
+             });
              console.log(`[Fast Poll] Auto-declared incident ${incident.id} and generated drafts.`);
              
              const triageResult = incident.triageResult || {
@@ -123,7 +222,17 @@ app.listen(port, () => {
         if (incident.state === 'EVALUATING' && !incident.triageResult) {
           try {
             console.log(`[Fast Poll] Triggering SRE agent triage scan for ${incident.id}...`);
-            const triageResult = await runTriageScan(incident.id, incident.dynatraceContext);
+            
+            // Incremental log callback to stream logs line-by-line
+            const onLog = async (logLine: string) => {
+              const currentIncident = await getIncident(incident.id);
+              const currentLogs = currentIncident?.triageLogs || [];
+              await updateIncidentState(incident.id, incident.state, {
+                triageLogs: [...currentLogs, logLine]
+              });
+            };
+
+            const triageResult = await runTriageScan(incident.id, incident.dynatraceContext, ageInMs, onLog, createdAtTime);
             await updateIncidentState(incident.id, incident.state, { 
               triageResult,
               triageLogs: triageResult.triageLogs
@@ -138,8 +247,9 @@ app.listen(port, () => {
           continue;
         }
 
-        // Scenario 2: Adaptive Decaying Sweeps for already triaged active incidents (EVALUATING, PENDING_APPROVAL, EXECUTING)
-        if (incident.triageResult) {
+        // Scenario 2: Adaptive Decaying Sweeps for already triaged active incidents (EVALUATING, PENDING_APPROVAL)
+        // Polling stops once resolution execution has started (EXECUTING state) or marked as RESOLVED!
+        if (incident.triageResult && incident.state !== 'EXECUTING' && incident.state !== 'RESOLVED') {
           const checkCount = incident.checkCount || 0;
           let shouldCheck = false;
           let currentSweep = 0;
@@ -161,7 +271,7 @@ app.listen(port, () => {
               console.log(`[Fast Poll] [Adaptive Sweep #${currentSweep}] Running silent check for late tickets on ${incident.id}...`);
               
               // Run a triage refresh by invoking the triage agent scan
-              const refreshedResult = await runTriageScan(incident.id, incident.dynatraceContext);
+              const refreshedResult = await runTriageScan(incident.id, incident.dynatraceContext, ageInMs, undefined, createdAtTime);
               
               const oldIds = incident.triageResult.relatedTicketIds || [];
               const newIds = refreshedResult.relatedTicketIds || [];

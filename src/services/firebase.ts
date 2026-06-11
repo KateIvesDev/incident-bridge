@@ -59,6 +59,11 @@ export interface Incident {
     slackBriefing?: string;
     zendeskReplies?: string;
     proactiveDms?: any[];
+    proactiveTickets?: {
+      merchantId: string;
+      subject: string;
+      body: string;
+    }[];
     zendeskMasterTicket?: {
       subject: string;
       description: string;
@@ -74,15 +79,16 @@ export interface Incident {
 
 const INCIDENTS_COLLECTION = 'incidents';
 
-export const createIncident = async (id: string, context: any, additionalData: Partial<Incident> = {}) => {
+export const createIncident = async (id: string, context: any, additionalData: Partial<Incident> & { createdAtOverrideMs?: number } = {}) => {
+  const { createdAtOverrideMs, ...restAdditionalData } = additionalData;
   if (isMockDb) {
     const data: any = {
       id,
       state: 'EVALUATING',
       dynatraceContext: context,
-      createdAt: MockTimestamp.now(),
+      createdAt: createdAtOverrideMs ? new MockTimestamp(new Date(createdAtOverrideMs)) : MockTimestamp.now(),
       updatedAt: MockTimestamp.now(),
-      ...additionalData
+      ...restAdditionalData
     };
     mockIncidentsStore.set(id, data);
     return data;
@@ -93,9 +99,9 @@ export const createIncident = async (id: string, context: any, additionalData: P
     id,
     state: 'EVALUATING',
     dynatraceContext: context,
-    createdAt: admin.firestore.Timestamp.now(),
+    createdAt: createdAtOverrideMs ? admin.firestore.Timestamp.fromMillis(createdAtOverrideMs) : admin.firestore.Timestamp.now(),
     updatedAt: admin.firestore.Timestamp.now(),
-    ...additionalData
+    ...(restAdditionalData as any)
   };
   await incidentRef.set(data);
   return data;
