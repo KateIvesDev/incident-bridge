@@ -12,6 +12,12 @@ export class MockTimestamp {
   toMillis() {
     return this.date.getTime();
   }
+  toJSON() {
+    return {
+      _seconds: Math.floor(this.date.getTime() / 1000),
+      _nanoseconds: (this.date.getTime() % 1000) * 1000000
+    };
+  }
   static now() {
     return new MockTimestamp();
   }

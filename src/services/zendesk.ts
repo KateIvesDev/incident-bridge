@@ -328,6 +328,12 @@ export const seedDemoTickets = async (simulationType: string) => {
         comment: { body: 'Hi, I want to verify if the payload signature uses HMAC SHA256 or SHA1.' },
         requester: { email: 'jackson_avery_devshop@example.com' },
         tags: ['incident-test', 'merchant:devshop']
+      },
+      {
+        subject: 'Billing question',
+        comment: { body: 'I need some help understanding my last bill. The fees don\'t seem to be adding up.'},
+        requester: { email: 'derek_newCommerce@example.com' },
+        tags: ['incident-test', 'merchant:newCommerce'],
       }
     ] : [
       {
@@ -347,7 +353,19 @@ export const seedDemoTickets = async (simulationType: string) => {
         comment: { body: "Hi, I'm setting up payment webhooks on our staging environment and the documentation references a verify_signature helper but I cannot find it." },
         requester: { email: 'jackson_avery_devshop@example.com' },
         tags: ['incident-test', 'merchant:devshop']
-      }
+      },
+      {
+        subject: 'Password reset help',
+        comment: { body: "Hi, I need to reset my password, but I'm not getting the password reset emails. Can you help me?"},
+        requester: { email: 'arizona_happyShopper@example.com'},
+        tags: ['incident-test', 'merchant:happyShopper'],
+      },
+      {
+        subject: 'Invoice question',
+        comment: { body: "I reviewed last month's billing and I'm noticing several discrepancies related to our merchant fees. There seems to be a typo since I am seeing 15% fee instead of 1.5% fee!"},
+        requester: { email: 'derek_newCommerce@example.com' },
+        tags: ['incident-test', 'merchant:newCommerce'],
+      },
     ];
 
     for (const t of ticketsToSeed) {

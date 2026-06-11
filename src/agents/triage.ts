@@ -152,7 +152,7 @@ export const runTriageAgent = async (
 
   const log = (msg: string) => {
     currentLogTimeMs += 2000; // Increment 2 seconds per log line
-    const time = new Date(currentLogTimeMs).toLocaleTimeString('en-US', { hour12: false });
+    const time = new Date(currentLogTimeMs).toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' }) + ' UTC';
     const formatted = `[${time}] ${msg}`;
     triageLogs.push(formatted);
     console.log(`[Triage Agent] ${msg}`);
@@ -560,7 +560,7 @@ export const runTriageAgent = async (
         tier: businessContext.tier,
         arr: businessContext.arr,
         owner: businessContext.owner,
-        lastErrorLogged: new Date().toLocaleTimeString('en-US', { hour12: false })
+        lastErrorLogged: new Date().toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' }) + ' UTC'
       });
     }
   });

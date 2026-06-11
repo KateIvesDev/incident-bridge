@@ -28,12 +28,12 @@ graph TD
     BE_Services -->|Persistence| Firestore[(Cloud Firestore)]
 ```
 
-### ⚠️ Critical Compilation & Import Rules (ES Modules vs. Vite Bundler)
+### ⚠️ Critical Compilation & Import Rules (CommonJS vs. Vite Bundler)
 The repository is split into two module resolver contexts:
-1. **Backend (Node.js ES Modules)**:
-   * **Rule**: All local file imports *must* have explicit `.js` trailing extensions.
-   * *Correct*: `import { runTriageAgent } from './agents/triage.js';`
-   * *Incorrect*: `import { runTriageAgent } from './agents/triage';`
+1. **Backend (Node.js CommonJS)**:
+   * **Rule**: The backend uses CommonJS (`tsconfig.json` `module: "CommonJS"`). All local file imports *must omit* trailing extensions.
+   * *Correct*: `import { runTriageAgent } from './agents/triage';`
+   * *Incorrect*: `import { runTriageAgent } from './agents/triage.js';`
 2. **Frontend (Vite TypeScript Bundler)**:
    * **Rule**: All local file imports *must omit* trailing extensions.
    * *Correct*: `import App from './App';`

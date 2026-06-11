@@ -4,7 +4,7 @@ Incident Bridge is an AI-agent-orchestrated, Model Context Protocol (MCP)-driven
 
 Implemented as a serverless, programmatic **code-first Google Cloud Agent Builder runtime** powered by the **Google Gemini API** (`@google/genai`) and deployed directly to **Google Cloud Run**, it enables SREs and Support Leads to coordinate real-time incident resolution, proactive risk assessment, and customer reassurance from a single, unified workspace.
 
-The entire cognitive and triage lifecycle is fully code-driven, running via an active fast-polling and adaptive decaying loop inside [src/index.ts](file:///Users/katieives/incident-bridge/src/index.ts#L50-L208). This loop leverages `@google/genai` structured outputs, coordinating tools and state transitions across our SRE Triage Agent ([src/agents/triage.ts](file:///Users/katieives/incident-bridge/src/agents/triage.ts)) and Drafting Agent ([src/agents/drafting.ts](file:///Users/katieives/incident-bridge/src/agents/drafting.ts)) under a unified deterministic coordinator ([src/agents/coordinator.ts](file:///Users/katieives/incident-bridge/src/agents/coordinator.ts)).
+The entire cognitive and triage lifecycle is fully code-driven, running via an active fast-polling and adaptive decaying loop inside [src/index.ts](srce/index.ts). This loop leverages `@google/genai` structured outputs, coordinating tools and state transitions across our SRE Triage Agent ([src/agents/triage.ts](src/agents/triage.ts)) and Drafting Agent ([src/agents/drafting.ts](src/agents/drafting.ts)) under a unified deterministic coordinator ([src/agents/coordinator.ts](src/agents/coordinator.ts)).
 
 ---
 
@@ -36,7 +36,7 @@ sequenceDiagram
         DT-->>IB: Return unique failing merchant IDs
         IB->>ZD_MCP: Query Recent Customer Support Tickets
         ZD_MCP-->>IB: Return Support Ticket Bodies & Tags (e.g. merchant:shopstream)
-        IB->>Gemini: Map Infra Outage to Customer Tickets & Compute Business Risk (2.5 Flash)
+        IB->>Gemini: Classify Support Tickets (2.5 Flash) & Compute Business Risk (2.5 Pro)
         Gemini-->>IB: Return Probable Cause, related tickets count, ARR risk, Complainants & Silent Sufferers
         IB->>Slack: Update Slack Alert Block with Live Triage Stats & ARR exposure
     end
@@ -79,7 +79,7 @@ Incident Bridge separates incident management into three distinct, structured st
 2. **State Store Initialization**: The backend instantiates a record in **Cloud Firestore** under the `EVALUATING` state and broadcasts an initial alert to Slack.
 3. **Continuous Background Triaging**: A 10-second fast-polling loop initiates the SRE Triage Agent:
    - **Targeted DQL Lakehouse Extraction**: Uses the custom **Dynatrace MCP Server** (`execute-dql` tool) to execute targeted DQL queries directly against Dynatrace's **Grail data lakehouse** to extract precise, high-fidelity error contexts (such as specific transaction merchant IDs and customer session traces).
-   - Employs **Gemini 2.5 Flash** along with a semantic mapping file `src/config/service_map.json` to translate infrastructure errors into customer-facing terms.
+   - Employs **Gemini 2.5 Flash** for high-speed ticket classification and **Gemini 2.5 Pro** for the SRE Solutions Architect, along with a semantic mapping file `src/config/service_map.json` to translate infrastructure errors into customer-facing terms.
    - Uses the **Zendesk MCP Server** to fetch and filter customer tickets filed within the last 36 hours.
    - **Proactive Risk Matrix**: Correlates the telemetry failing list with open Zendesk support tickets. It computes the total portfolio **Business Exposure** (impacted ARR) and splits customers into **🔴 Active Complainants** (failing + opened ticket) and **🟢 Silent Sufferers** (failing in telemetry + has not opened a support ticket yet).
    - Automatically posts these insights to the active Slack incident card.
@@ -106,7 +106,7 @@ Incident Bridge separates incident management into three distinct, structured st
 ## 🛠️ Technology Stack
 
 - **Runtime & Web Framework**: [Node.js](https://nodejs.org/) & [Express](https://expressjs.com/) configured with **TypeScript**.
-- **Frontend SPA**: [Vite](https://vite.dev/) & [React](https://react.dev/) compiling a reactive Vanilla CSS interface with glassmorphic layouts, modern typography (Inter), and custom scrolling consoles.
+- **Frontend SPA**: [Vite](https://vite.dev/) & [React](https://react.dev/) compiling a reactive Tailwind CSS v4 interface with glassmorphic layouts, modern typography (Inter), and custom scrolling consoles.
 - **Database & State Store**: [Cloud Firestore](https://firebase.google.com/docs/firestore) utilizing the official `firebase-admin` SDK.
 - **AI Core**: [Google Gen AI SDK](https://github.com/google/generative-ai-js) (`@google/genai`) harnessing structured output schemas for deterministic JSON responses.
 - **Model Context Protocol (MCP)**: `@modelcontextprotocol/sdk` utilized to integrate in-process Zendesk and a custom Dynatrace server. The custom Dynatrace MCP server executes targeted DQL queries directly against Dynatrace's **Grail data lakehouse** to extract precise, high-fidelity error contexts (such as specific transaction merchant IDs and customer session traces).
@@ -123,15 +123,21 @@ incident-bridge/
 │   ├── index.ts            # Entrypoint: Express startup, SSE handlers, fast-poll & adaptive loop
 │   ├── agents/             # SRE & Drafting Cognitive Agents
 │   │   ├── coordinator.ts  # Orchestrates high-level triage & drafting processes
-│   │   └── triage.ts       # Triage Agent: queries Dynatrace DQL, calls gemini-2.5-flash
+│   │   ├── drafting.ts     # Drafting Agent: Generates multi-channel communications
+│   │   └── triage.ts       # Triage Agent: queries DQL, calls Flash (classifier) & Pro (architect)
+│   ├── middlewares/        # Express Middlewares
+│   │   └── auth.ts         # Authentication gate for secure endpoints
 │   ├── mcp/                # Model Context Protocol Clients & Servers
 │   │   ├── zendeskServer.ts# In-process Zendesk MCP SSE Server & tools definitions
 │   │   ├── zendesk.ts      # Zendesk MCP Client connector (local SSE)
 │   │   └── dynatrace.ts    # Dynatrace MCP Gateway client (exposes execute-dql)
 │   ├── routes/             # Express API Routers
 │   │   ├── index.ts        # Routes hub
-│   │   ├── status.ts       # Dashboard incident states, approval routes
-│   │   └── demo.ts         # Simulates alert events, provisions mock Dynatrace servers, DQL executor
+│   │   ├── dynatrace.ts    # Mounted at /dynatrace - Webhook ingestion for live problems
+│   │   ├── slack.ts        # Mounted at /slack - Interactive button action handlers
+│   │   ├── cron.ts         # Mounted at /cron - Adaptive decaying sweeps scheduler
+│   │   ├── status.ts       # Mounted at /api/incidents - Dashboard states, approval routes
+│   │   └── demo.ts         # Mounted at /api/demo - Simulates events, mocks Dynatrace, DQL executor
 │   ├── services/           # Backend Data Integrations
 │   │   ├── firebase.ts     # Cloud Firestore queries, updates, and schema models
 │   │   └── zendesk.ts      # Fetch-based Zendesk Search & Org lookups, seeding utility
@@ -142,15 +148,18 @@ incident-bridge/
 │   │   └── service_map.json# Infrastructure component-to-customer symptom map
 │   └── frontend/           # React Single Page Application (Vite project)
 │       ├── index.html      # SPA HTML structure
-│       ├── vite.config.ts  # Vite compile configuration
 │       └── src/
 │           ├── App.tsx     # Unified Admin Command Center & SRE tab layout
-│           ├── index.css   # Modern CSS variables, glassmorphism panel styles
+│           ├── components/ # Modular React UI components (SreCenter.tsx, SupportHub.tsx)
+│           ├── index.css   # Tailwind CSS setup and custom utilities
 │           └── main.tsx    # App React mounter
 ├── scripts/                # Verification, Seeding & Utility Scripts
 │   ├── create_tickets.js   # Seeds mock customer support tickets in Zendesk
+│   ├── delete_evaluating.js# Cleans up evaluating incidents
+│   ├── get_incidents.js    # Retrieves list of current incidents
 │   ├── simulate_webhook.js # Mimics a live Dynatrace problem payload firing to the app
 │   └── clear_incidents.js  # Cleans up existing incidents from the Firestore DB
+├── vite.config.ts          # Vite compile configuration (Root level)
 └── tsconfig.json           # TS Compiler configurations
 ```
 
@@ -200,11 +209,11 @@ PORT=8080                                              # Running Port (default: 
 
 ## 🎪 Hackathon Demo Walkthrough
 
-Incident Bridge comes equipped with a dedicated **Demo Control Panel** at `http://localhost:8080/demo/index.html` to fully showcase SRE & Support integrations.
+Incident Bridge comes equipped with a dedicated **Demo Control Panel** at `http://localhost:8080/` to fully showcase SRE & Support integrations.
 
 ### 1. Seed and Run
 1. Launch the Express server using `npm run start` (this triggers the fast-polling loop).
-2. Open `http://localhost:8080/demo/index.html` in your browser.
+2. Open `http://localhost:8080/` in your browser.
 
 ### 2. Trigger the Simulated Failure
 1. On the **Demo Control Panel**, select a scenario:

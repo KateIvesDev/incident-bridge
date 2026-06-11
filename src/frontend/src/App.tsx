@@ -496,7 +496,7 @@ SRE Proactive Support Operations`;
         // Log to Zendesk Operations Terminal for deep immersion
         setZendeskLogs(prev => [
           ...prev, 
-          `[${new Date().toLocaleTimeString()}] 🟢 Created Proactive Ticket #${data.ticket.id} in Zendesk for ${cand.name} (${data.ticket.isMock ? 'SIMULATED' : 'LIVE'}).`
+          `[${new Date().toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' })} UTC] 🟢 Created Proactive Ticket #${data.ticket.id} in Zendesk for ${cand.name} (${data.ticket.isMock ? 'SIMULATED' : 'LIVE'}).`
         ]);
 
         showToast(`📢 Proactive Support Ticket #${data.ticket.id} created successfully for ${cand.name}! Email notification dispatched to ${cand.owner || 'merchant contact'}.`, 'success');
@@ -522,7 +522,7 @@ SRE Proactive Support Operations`;
 
     const log = (msg: string) => {
       currentLogTimeMs += 800; // Increment slightly to look organic
-      setSimulationLogs(prev => [...prev, `[${new Date(currentLogTimeMs).toLocaleTimeString('en-US', { hour12: false })}] ${msg}`]);
+      setSimulationLogs(prev => [...prev, `[${new Date(currentLogTimeMs).toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' })} UTC] ${msg}`]);
     };
 
     log(`📡 Auto-detecting seeded Zendesk tickets...`);
@@ -630,7 +630,7 @@ SRE Proactive Support Operations`;
     setIsZendeskLoading(true);
     
     const log = (msg: string) => {
-      setZendeskLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
+      setZendeskLogs(prev => [...prev, `[${new Date().toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' })} UTC] ${msg}`]);
     };
 
     if (zendeskStep === 1) {
@@ -765,7 +765,7 @@ SRE Proactive Support Operations`;
     if (!confirmReset) return;
 
     setIsResetting(true);
-    setSimulationLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] 🔄 Initiating Demo Reset cleanup protocols...`]);
+    setSimulationLogs(prev => [...prev, `[${new Date().toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' })} UTC] 🔄 Initiating Demo Reset cleanup protocols...`]);
     try {
       const res = await fetch('/api/demo/reset', {
         method: 'POST',
@@ -779,8 +779,8 @@ SRE Proactive Support Operations`;
         const result = await res.json();
         setSimulationLogs(prev => [
           ...prev, 
-          `[${new Date().toLocaleTimeString()}] ✨ Demo Portal successfully reset! Wiped Firebase incidents.`,
-          `[${new Date().toLocaleTimeString()}] 🧹 Bulk-deleted ${result.zendeskDeletedCount || 0} test tickets from Zendesk.`
+          `[${new Date().toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' })} UTC] ✨ Demo Portal successfully reset! Wiped Firebase incidents.`,
+          `[${new Date().toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' })} UTC] 🧹 Bulk-deleted ${result.zendeskDeletedCount || 0} test tickets from Zendesk.`
         ]);
         
         setActiveIncident(null);
@@ -1094,7 +1094,7 @@ SRE Proactive Support Operations`;
                       </div>
                    
                       {authConfig && !authConfig.isMockAuth && authConfig.googleClientId ? (
-                        <div className="w-full flex justify-center py-0.5 bg-[#1b73e8] rounded-xl border border-slate-900 p-4">
+                        <div className="w-full flex justify-center py-2.5 bg-slate-950/50 rounded-xl border border-slate-900 p-4">
                           <div id="google-signin-btn-container" className="w-full flex justify-center min-h-11"></div>
                         </div>
                       ) : (

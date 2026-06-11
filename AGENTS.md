@@ -55,7 +55,7 @@ graph TD
 * **Key Tasks**:
   * Proactively scans incoming logs and metrics via the **Dynatrace MCP Server** (`execute-dql` tool), executing specialized **Dynatrace Query Language (DQL)** queries against the **Grail data lakehouse** to detect early micro-anomalies (e.g., transaction drop-offs for specific merchants) before standard alerts trigger.
   * Downloads support tickets filed within the last 36 hours using the **Zendesk MCP Server** (`search_tickets_by_time` tool).
-  * Executes a semantic evaluation of support tickets and computes dynamic real-time SLA breach countdowns and predictive financial impact models using **Gemini 2.5 Pro** to isolate related tickets and warn of imminent financial penalties before they occur.
+  * Executes a semantic evaluation of support tickets using **Gemini 2.5 Flash** (Ticket Classifier subagent) to isolate related tickets, while deterministic TypeScript algorithms compute dynamic real-time SLA breach countdowns and predictive financial impact models. **Gemini 2.5 Pro** (SRE Solutions Architect subagent) then synthesizes these metrics into a high-fidelity narrative summary and generates remediation runbooks.
   * Matches the log-ingested failing merchant IDs with ticket submitter tags:
     * **🔴 Active Complainants**: Accounts showing errors in Grail telemetry *and* who have opened a Zendesk support ticket.
     * **🟢 Silent Sufferers**: Accounts showing errors in Grail telemetry *but* who have not complained in Zendesk yet.
@@ -82,7 +82,8 @@ Different models are mapped to specific agent pipelines to guarantee optimal per
 
 | Model | Assigned Agent | Justification |
 | :--- | :--- | :--- |
-| **`gemini-2.5-pro`** | **SRE Triage Agent** | **High reasoning, deep analytical calculations**. Powering our active, continuous **Blast Radius & SLA Breach Predictor**—executing real-time DQL query evaluations, running multi-merchant SLA penalty forecasting, and calculating dynamic countdown trends in the incident lifecyle. |
+| **`gemini-2.5-flash`** | **SRE Triage Agent (Classifier)** | **High speed, reliable categorization**. Used by the Ticket Classifier subagent to rapidly map customer support tickets to infrastructure anomalies. |
+| **`gemini-2.5-pro`** | **SRE Triage Agent (Architect)** | **High reasoning, deep analytical calculations**. Powering the SRE Solutions Architect subagent to generate runbooks, evaluate root cause, and write narrative SLA summaries based on deterministic calculations. |
 | **`gemini-2.5-pro`** | **Drafting Agent** | **High reasoning, strict structure**. Ideal for drafting long-form synchronized text across diverse platforms, maintaining tone constraints, and rendering complex Slack block layout templates correctly. |
 
 ---
@@ -108,9 +109,10 @@ Exposes operations to search and manipulate active support tickets:
 * **Tool**: `search_tickets_by_time`
   * **Input Parameters**: `start_time` (ISO string), `end_time` (ISO string)
   * **Behavior**: Fetches Zendesk support tickets created within the specified timeframe.
-* **Tool**: `update_ticket_notes`
-  * **Input Parameters**: `ticket_id` (integer), `note` (string)
-  * **Behavior**: Appends private comments (suggested replies) directly inside Zendesk.
+* **Tool**: `lookup_organization`
+  * **Input Parameters**: `domain` (string)
+  * **Behavior**: Looks up the Zendesk organization details to match ARR and tier data.
+  * *(Note: Syncing suggested replies as private notes is handled directly via the backend route `/api/demo/zendesk/add-notes`, not through MCP).*
 
 ---
 

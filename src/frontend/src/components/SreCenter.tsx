@@ -156,7 +156,7 @@ export default function SreCenter({
 
           <div className="border-t border-slate-900 pt-3 text-xs text-slate-400 flex justify-between items-center">
             <span>Detection Time:</span>
-            <span className="font-mono">{new Date(activeIncident.createdAt?._seconds ? activeIncident.createdAt._seconds * 1000 : Date.now()).toLocaleTimeString()}</span>
+            <span className="font-mono">{new Date(activeIncident.createdAt?._seconds ? activeIncident.createdAt._seconds * 1000 : Date.now()).toLocaleTimeString('en-US', { timeZone: 'UTC', hour12: false })} UTC</span>
           </div>
         </div>
 
